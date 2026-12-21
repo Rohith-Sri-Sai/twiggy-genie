@@ -1,0 +1,145 @@
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db, get_current_user
+from app.schemas.commerce import (
+    UserProfile,
+    AddCartItemRequest,
+    PreviewOrderRequest,
+    PlaceOrderRequest,
+)
+from app.services import commerce
+
+router = APIRouter(prefix="/api", tags=["Commerce"])
+
+
+@router.post("/eval/token")
+def create_eval_token(
+    profile: UserProfile,
+    db: Session = Depends(get_db),
+):
+    user, token = commerce.create_user(db, profile.model_dump())
+
+    return {
+        "token": token,
+        "user_id": user.id,
+        "profile": {
+            "diet": user.diet,
+            "allergens": user.allergens,
+            "city": user.city,
+            "budget": user.budget,
+        },
+    }
+
+
+@router.get("/restaurants")
+def restaurants(
+    city: str = Query(min_length=2),
+    cuisine: str | None = None,
+    open_only: bool = True,
+    db: Session = Depends(get_db),
+):
+    results = commerce.search_restaurants(
+        db, city, cuisine, open_only
+    )
+
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "city": r.city,
+            "cuisine": r.cuisine,
+            "rating": r.rating,
+            "is_open": r.is_open,
+            "price_band": r.price_band,
+        }
+        for r in results
+    ]
+
+
+@router.get("/restaurants/{restaurant_id}/menu")
+def menu(
+    restaurant_id: str,
+    db: Session = Depends(get_db),
+):
+    result = commerce.get_menu(db, restaurant_id)
+
+    return {
+        "restaurant": {
+            "id": result["restaurant"].id,
+            "name": result["restaurant"].name,
+            "is_open": result["restaurant"].is_open,
+        },
+        "dishes": [
+            {
+                "id": d.id,
+                "name": d.name,
+                "veg_type": d.veg_type,
+                "jain_friendly": d.jain_friendly,
+                "allergens": d.allergens,
+                "price": d.price,
+                "prep_minutes": d.prep_minutes,
+                "rating": d.rating,
+            }
+            for d in result["dishes"]
+        ],
+    }
+
+
+@router.get("/cart")
+def get_cart(
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return commerce.view_cart(db, user)
+
+
+@router.post("/cart/items")
+def add_item(
+    request: AddCartItemRequest,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return commerce.add_to_cart(
+        db, user, request.dish_id, request.quantity
+    )
+
+
+@router.post("/orders/preview")
+def preview(
+    request: PreviewOrderRequest,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return commerce.preview_order(
+        db, user, request.delivery_address
+    )
+
+
+@router.post("/orders/place")
+def place(
+    request: PlaceOrderRequest,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return commerce.place_order(
+        db, user, request.confirmation_id
+    )
+
+
+@router.get("/orders/{order_id}")
+def track(
+    order_id: str,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return commerce.track_order(db, user, order_id)
+
+
+@router.post("/orders/{order_id}/cancel")
+def cancel(
+    order_id: str,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return commerce.cancel_order(db, user, order_id)
