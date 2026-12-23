@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     Integer,
@@ -28,6 +29,9 @@ class User(Base):
         primary_key=True,
         default=new_id,
     )
+    email: Mapped[str | None] = mapped_column(String(254), unique=True, nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    address: Mapped[str | None] = mapped_column(Text, nullable=True)
     diet: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
@@ -47,6 +51,13 @@ class User(Base):
         nullable=False,
         default=500,
     )
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class Cart(Base):
@@ -193,4 +204,7 @@ class OrderConfirmation(Base):
     consumed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+    )
+    high_value_approved: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
     )

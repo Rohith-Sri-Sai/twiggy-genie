@@ -1,0 +1,16 @@
+{
+  "url": "https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip",
+  "archive_sha256": "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f",
+  "archive_members": [
+    "twiggy_genie_v1/README.md",
+    "twiggy_genie_v1/dishes.csv",
+    "twiggy_genie_v1/dishes.json",
+    "twiggy_genie_v1/intents.json",
+    "twiggy_genie_v1/restaurants.csv",
+    "twiggy_genie_v1/restaurants.json"
+  ],
+  "intents_member": "twiggy_genie_v1/intents.json",
+  "intents_sha256": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+  "intent_count": 40,
+  "exact_member_bytes_preserved": true
+}
