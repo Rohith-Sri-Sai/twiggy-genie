@@ -1,20 +1,15 @@
-
 from contextvars import ContextVar
 from typing import Any
 
+from fastapi import HTTPException
 from mcp.server.fastmcp import FastMCP
 
 from app.core.database import SessionLocal
-from app.models import (
-    User,
-    Restaurant,
-    Dish,
-)
-
+from app.models import User, Restaurant, Dish
 from app.services import commerce
 
 
-# Each incoming authenticated MCP request gets its own user token.
+# Authenticated user context for each MCP request.
 current_user_token: ContextVar[str | None] = ContextVar(
     "current_user_token",
     default=None,
@@ -25,14 +20,21 @@ mcp = FastMCP(
     name="Twiggy Genie",
     instructions=(
         "You are connected to Twiggy Genie's food commerce backend. "
-        "Use the tools to search restaurants, inspect menus, manage carts "
-        "and process orders. Never claim an order is placed until "
-        "place_order succeeds. Always preview an order before placement."
+        "Use tools for all restaurant, menu, cart and order information. "
+        "Never invent database changes or claim an operation succeeded "
+        "without a successful tool response. "
+        "After every cart mutation, call view_cart and report its result. "
+        "Always preview an order before placement. "
+        "Never claim an order is placed until place_order succeeds."
     ),
     stateless_http=True,
     json_response=True,
 )
 
+
+# ============================================================
+# AUTHENTICATION
+# ============================================================
 
 def get_authenticated_user(db) -> User:
     token = current_user_token.get()
@@ -48,7 +50,13 @@ def get_authenticated_user(db) -> User:
     return user
 
 
-def serialize_restaurant(restaurant: Restaurant) -> dict[str, Any]:
+# ============================================================
+# SERIALIZATION
+# ============================================================
+
+def serialize_restaurant(
+    restaurant: Restaurant,
+) -> dict[str, Any]:
     return {
         "id": restaurant.id,
         "name": restaurant.name,
@@ -68,21 +76,37 @@ def serialize_dish(dish: Dish) -> dict[str, Any]:
         "veg_type": dish.veg_type,
         "jain_friendly": dish.jain_friendly,
         "spice_level": dish.spice_level,
-        "allergens": dish.allergens,
+        "allergens": dish.allergens or [],
         "price": dish.price,
         "prep_minutes": dish.prep_minutes,
         "rating": dish.rating,
     }
 
 
+def is_eligible_for_user(user: User, dish: Dish) -> bool:
+    """Return whether a dish satisfies the user's diet and allergens."""
+
+    try:
+        commerce.check_dish_eligibility(user, dish)
+        return True
+    except HTTPException:
+        return False
+
+
+# ============================================================
+# RESTAURANT SEARCH
+# ============================================================
+
 @mcp.tool()
 async def search_restaurants(
     cuisine: str | None = None,
     open_only: bool = True,
 ) -> list[dict]:
-    """Search restaurants in the authenticated user's city.
+    """
+    Search restaurants in the authenticated user's city.
 
-    Optionally filter by cuisine and whether the restaurant is open.
+    Only restaurants with at least one dish compatible with the
+    user's registered dietary preferences and allergens are returned.
     """
 
     with SessionLocal() as db:
@@ -95,41 +119,74 @@ async def search_restaurants(
             open_only=open_only,
         )
 
-        return [
-            serialize_restaurant(r)
-            for r in restaurants
-        ]
+        results = []
 
+        for restaurant in restaurants:
+            menu = commerce.get_menu(db, restaurant.id)
+
+            eligible_count = sum(
+                1
+                for dish in menu["dishes"]
+                if is_eligible_for_user(user, dish)
+            )
+
+            if eligible_count == 0:
+                continue
+
+            restaurant_data = serialize_restaurant(restaurant)
+            restaurant_data["eligible_dish_count"] = eligible_count
+
+            results.append(restaurant_data)
+
+        return results
+
+
+# ============================================================
+# MENU
+# ============================================================
 
 @mcp.tool()
 async def get_menu(restaurant_id: str) -> dict:
-    """Get all dishes and restaurant information for a restaurant ID."""
+    """
+    Get a restaurant's menu and mark each dish's dietary eligibility.
+    """
 
     with SessionLocal() as db:
         user = get_authenticated_user(db)
 
         result = commerce.get_menu(db, restaurant_id)
 
+        dishes = []
+
+        for dish in result["dishes"]:
+            dish_data = serialize_dish(dish)
+            dish_data["eligible_for_user"] = (
+                is_eligible_for_user(user, dish)
+            )
+            dishes.append(dish_data)
+
         return {
             "restaurant": serialize_restaurant(
                 result["restaurant"]
             ),
-            "dishes": [
-                serialize_dish(d)
-                for d in result["dishes"]
-            ],
+            "dishes": dishes,
         }
 
+
+# ============================================================
+# ADD TO CART
+# ============================================================
 
 @mcp.tool()
 async def add_to_cart(
     dish_id: str,
     quantity: int = 1,
 ) -> dict:
-    """Add a dish to the authenticated user's cart.
+    """
+    Add a dish to the cart.
 
-    The backend validates dietary preferences, allergens,
-    restaurant availability and quantity.
+    This operation is additive. If the dish already exists,
+    its quantity increases by the requested amount.
     """
 
     with SessionLocal() as db:
@@ -143,9 +200,83 @@ async def add_to_cart(
         )
 
 
+# ============================================================
+# SET EXACT CART QUANTITY
+# ============================================================
+
+@mcp.tool()
+async def set_cart_quantity(
+    dish_id: str,
+    quantity: int,
+) -> dict:
+    """
+    Set a dish's cart quantity to an exact value between 1 and 20.
+
+    This replaces the existing quantity instead of adding to it.
+    """
+
+    with SessionLocal() as db:
+        user = get_authenticated_user(db)
+
+        return commerce.set_cart_quantity(
+            db=db,
+            user=user,
+            dish_id=dish_id,
+            quantity=quantity,
+        )
+
+
+# ============================================================
+# REMOVE CART QUANTITY
+# ============================================================
+
+@mcp.tool()
+async def remove_from_cart(
+    dish_id: str,
+    quantity: int = 1,
+) -> dict:
+    """
+    Remove a specified number of units from a cart item.
+
+    Defaults to removing one unit.
+    If quantity equals the existing quantity, the dish is deleted.
+    """
+
+    with SessionLocal() as db:
+        user = get_authenticated_user(db)
+
+        return commerce.remove_from_cart(
+            db=db,
+            user=user,
+            dish_id=dish_id,
+            quantity=quantity,
+        )
+
+
+# ============================================================
+# CLEAR CART
+# ============================================================
+
+@mcp.tool()
+async def clear_cart() -> dict:
+    """Remove all items from the authenticated user's cart."""
+
+    with SessionLocal() as db:
+        user = get_authenticated_user(db)
+
+        return commerce.clear_cart(
+            db=db,
+            user=user,
+        )
+
+
+# ============================================================
+# VIEW CART
+# ============================================================
+
 @mcp.tool()
 async def view_cart() -> dict:
-    """View the authenticated user's current cart and total."""
+    """Return the actual current cart contents and total."""
 
     with SessionLocal() as db:
         user = get_authenticated_user(db)
@@ -153,13 +284,20 @@ async def view_cart() -> dict:
         return commerce.view_cart(db, user)
 
 
-@mcp.tool()
-async def preview_order(delivery_address: str) -> dict:
-    """Preview the current cart before ordering.
+# ============================================================
+# ORDER PREVIEW
+# ============================================================
 
-    Returns a confirmation ID. This does not place the order.
-    The user must explicitly approve the preview before place_order
-    is called. Orders above ₹2,000 require additional confirmation.
+@mcp.tool()
+async def preview_order(
+    delivery_address: str,
+) -> dict:
+    """
+    Preview the current cart before ordering.
+
+    This does not place the order. The user must explicitly
+    approve the preview before place_order is called.
+    Orders above ₹2,000 require additional confirmation.
     """
 
     with SessionLocal() as db:
@@ -172,12 +310,19 @@ async def preview_order(delivery_address: str) -> dict:
         )
 
 
-@mcp.tool()
-async def place_order(confirmation_id: str) -> dict:
-    """Place an order using a valid, unexpired preview confirmation ID.
+# ============================================================
+# PLACE ORDER
+# ============================================================
 
-    Only call after the user explicitly approves the preview.
-    The backend checks that the cart has not changed.
+@mcp.tool()
+async def place_order(
+    confirmation_id: str,
+) -> dict:
+    """
+    Place an order using a valid, unexpired preview confirmation.
+
+    Only call after explicit user approval. The backend verifies
+    that the cart has not changed since the preview.
     """
 
     with SessionLocal() as db:
@@ -190,8 +335,14 @@ async def place_order(confirmation_id: str) -> dict:
         )
 
 
+# ============================================================
+# TRACK ORDER
+# ============================================================
+
 @mcp.tool()
-async def track_order(order_id: str) -> dict:
+async def track_order(
+    order_id: str,
+) -> dict:
     """Track an order belonging to the authenticated user."""
 
     with SessionLocal() as db:
@@ -204,8 +355,14 @@ async def track_order(order_id: str) -> dict:
         )
 
 
+# ============================================================
+# CANCEL ORDER
+# ============================================================
+
 @mcp.tool()
-async def cancel_order(order_id: str) -> dict:
+async def cancel_order(
+    order_id: str,
+) -> dict:
     """Cancel an eligible order belonging to the authenticated user."""
 
     with SessionLocal() as db:
@@ -217,6 +374,10 @@ async def cancel_order(order_id: str) -> dict:
             order_id=order_id,
         )
 
+
+# ============================================================
+# BEARER AUTHENTICATION MIDDLEWARE
+# ============================================================
 
 class BearerAuthMiddleware:
     """Validate the bearer token before allowing MCP requests."""
@@ -230,8 +391,10 @@ class BearerAuthMiddleware:
             return
 
         headers = dict(scope.get("headers", []))
+
         authorization = headers.get(
-            b"authorization", b""
+            b"authorization",
+            b"",
         ).decode("utf-8")
 
         scheme, separator, token = authorization.partition(" ")
@@ -246,7 +409,7 @@ class BearerAuthMiddleware:
 
         token = token.strip()
 
-        # Validate the token against the users table.
+        # Validate token against the users table.
         with SessionLocal() as db:
             user = db.get(User, token)
 
@@ -280,8 +443,12 @@ class BearerAuthMiddleware:
         })
 
 
+# ============================================================
+# MCP APPLICATION
+# ============================================================
+
 # MCP endpoint: /mcp
 mcp_app = mcp.streamable_http_app()
 
-# Protect every MCP HTTP request with the user's bearer token.
+# Protect every MCP HTTP request with bearer authentication.
 app = BearerAuthMiddleware(mcp_app)

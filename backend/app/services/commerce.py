@@ -1,9 +1,8 @@
-
 from datetime import datetime, timedelta, timezone
 import secrets
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -18,6 +17,10 @@ from app.models import (
 )
 
 
+# ============================================================
+# USER AND CART INITIALIZATION
+# ============================================================
+
 def create_user(db: Session, profile: dict) -> tuple[User, str]:
     token = secrets.token_hex(16)
 
@@ -31,7 +34,7 @@ def create_user(db: Session, profile: dict) -> tuple[User, str]:
 
     try:
         db.add(user)
-        db.flush()  # Insert user first; obtain its persisted row.
+        db.flush()
 
         cart = Cart(user_id=user.id)
         db.add(cart)
@@ -44,7 +47,6 @@ def create_user(db: Session, profile: dict) -> tuple[User, str]:
     except Exception:
         db.rollback()
         raise
-
 
 
 def get_user_cart(db: Session, user_id: str) -> Cart:
@@ -60,6 +62,10 @@ def get_user_cart(db: Session, user_id: str) -> Cart:
 
     return cart
 
+
+# ============================================================
+# RESTAURANT AND MENU OPERATIONS
+# ============================================================
 
 def search_restaurants(
     db: Session,
@@ -102,6 +108,10 @@ def get_menu(db: Session, restaurant_id: str):
     }
 
 
+# ============================================================
+# DIETARY AND ALLERGEN VALIDATION
+# ============================================================
+
 def check_dish_eligibility(user: User, dish: Dish):
     if user.diet == "veg" and dish.veg_type != "veg":
         raise HTTPException(
@@ -130,9 +140,14 @@ def check_dish_eligibility(user: User, dish: Dish):
     if conflicts:
         raise HTTPException(
             400,
-            f"Dish contains your allergen(s): {', '.join(sorted(conflicts))}",
+            f"Dish contains your allergen(s): "
+            f"{', '.join(sorted(conflicts))}",
         )
 
+
+# ============================================================
+# ADD ITEMS TO CART
+# ============================================================
 
 def add_to_cart(
     db: Session,
@@ -167,6 +182,7 @@ def add_to_cart(
         select(CartItem).where(CartItem.cart_id == cart.id)
     ).all()
 
+    # A cart can contain dishes from only one restaurant.
     for item in existing_items:
         existing_dish = db.get(Dish, item.dish_id)
 
@@ -176,7 +192,8 @@ def add_to_cart(
         ):
             raise HTTPException(
                 400,
-                "Your cart contains items from another restaurant. Clear it first.",
+                "Your cart contains items from another restaurant. "
+                "Clear it first.",
             )
 
     item = db.scalar(
@@ -192,7 +209,10 @@ def add_to_cart(
                 400,
                 "Maximum quantity per dish is 20",
             )
+
+        # Additive behaviour: increase existing quantity.
         item.quantity += quantity
+
     else:
         db.add(
             CartItem(
@@ -206,6 +226,155 @@ def add_to_cart(
 
     return view_cart(db, user)
 
+
+# ============================================================
+# SET EXACT CART QUANTITY
+# ============================================================
+
+def set_cart_quantity(
+    db: Session,
+    user: User,
+    dish_id: str,
+    quantity: int,
+):
+    """
+    Replace the existing quantity with an exact quantity.
+
+    Example:
+        Existing quantity = 4
+        Requested quantity = 1
+        New quantity = 1
+    """
+
+    if quantity < 1 or quantity > 20:
+        raise HTTPException(
+            400,
+            "Quantity must be between 1 and 20",
+        )
+
+    dish = db.get(Dish, dish_id)
+
+    if not dish:
+        raise HTTPException(404, "Dish not found")
+
+    check_dish_eligibility(user, dish)
+
+    restaurant = db.get(Restaurant, dish.restaurant_id)
+
+    if not restaurant or not restaurant.is_open:
+        raise HTTPException(
+            400,
+            "Restaurant is currently closed",
+        )
+
+    cart = get_user_cart(db, user.id)
+
+    item = db.scalar(
+        select(CartItem).where(
+            CartItem.cart_id == cart.id,
+            CartItem.dish_id == dish_id,
+        )
+    )
+
+    if not item:
+        raise HTTPException(
+            404,
+            "Dish is not in your cart",
+        )
+
+    item.quantity = quantity
+
+    db.commit()
+
+    return view_cart(db, user)
+
+
+# ============================================================
+# REMOVE SPECIFIC QUANTITY FROM CART
+# ============================================================
+
+def remove_from_cart(
+    db: Session,
+    user: User,
+    dish_id: str,
+    quantity: int = 1,
+):
+    """
+    Remove a specified number of units from a cart item.
+
+    Example:
+        Existing quantity = 5
+        Remove quantity = 2
+        Remaining quantity = 3
+
+    If the requested quantity equals the existing quantity,
+    the entire dish is removed.
+    """
+
+    if quantity < 1:
+        raise HTTPException(
+            400,
+            "Removal quantity must be at least 1",
+        )
+
+    cart = get_user_cart(db, user.id)
+
+    item = db.scalar(
+        select(CartItem).where(
+            CartItem.cart_id == cart.id,
+            CartItem.dish_id == dish_id,
+        )
+    )
+
+    if not item:
+        raise HTTPException(
+            404,
+            "Dish is not in your cart",
+        )
+
+    if quantity > item.quantity:
+        raise HTTPException(
+            400,
+            f"Cannot remove {quantity}. "
+            f"Only {item.quantity} unit(s) are in your cart.",
+        )
+
+    if quantity == item.quantity:
+        db.delete(item)
+    else:
+        item.quantity -= quantity
+
+    db.commit()
+
+    return view_cart(db, user)
+
+
+# ============================================================
+# CLEAR ENTIRE CART
+# ============================================================
+
+def clear_cart(
+    db: Session,
+    user: User,
+):
+    """Remove all items from the authenticated user's cart."""
+
+    cart = get_user_cart(db, user.id)
+
+    db.execute(
+        delete(CartItem).where(
+            CartItem.cart_id == cart.id
+        )
+    )
+
+    db.commit()
+
+    return view_cart(db, user)
+
+
+# ============================================================
+# VIEW CART
+# ============================================================
 
 def view_cart(db: Session, user: User):
     cart = get_user_cart(db, user.id)
@@ -242,6 +411,10 @@ def view_cart(db: Session, user: User):
         "within_budget": total <= user.budget,
     }
 
+
+# ============================================================
+# ORDER PREVIEW
+# ============================================================
 
 def preview_order(
     db: Session,
@@ -310,6 +483,10 @@ def preview_order(
         "message": "Review this order. Nothing has been placed yet.",
     }
 
+
+# ============================================================
+# PLACE ORDER
+# ============================================================
 
 def place_order(
     db: Session,
@@ -445,6 +622,10 @@ def place_order(
     }
 
 
+# ============================================================
+# TRACK ORDER
+# ============================================================
+
 def track_order(
     db: Session,
     user: User,
@@ -468,6 +649,10 @@ def track_order(
         "created_at": order.created_at,
     }
 
+
+# ============================================================
+# CANCEL ORDER
+# ============================================================
 
 def cancel_order(
     db: Session,
