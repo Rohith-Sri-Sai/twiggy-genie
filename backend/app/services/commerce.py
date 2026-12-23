@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
 import secrets
+import math
 
 from fastapi import HTTPException
 from sqlalchemy import select, delete
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models import (
     User,
@@ -15,6 +16,7 @@ from app.models import (
     OrderItem,
     OrderConfirmation,
 )
+from app.simulator.orders import advance_order
 
 
 # ============================================================
@@ -55,6 +57,8 @@ def get_user_cart(db: Session, user_id: str) -> Cart:
             Cart.user_id == user_id,
             Cart.status == "active",
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     if not cart:
@@ -67,11 +71,57 @@ def get_user_cart(db: Session, user_id: str) -> Cart:
 # RESTAURANT AND MENU OPERATIONS
 # ============================================================
 
+# Approximate city-centre destinations until the caller supplies geocoded addresses.
+CITY_CENTRES = {
+    "bengaluru": (12.9716, 77.5946), "mumbai": (19.0760, 72.8777),
+    "delhi": (28.6139, 77.2090), "hyderabad": (17.3850, 78.4867),
+    "chennai": (13.0827, 80.2707), "pune": (18.5204, 73.8567),
+}
+
+
+def estimate_delivery_eta(lat, lng, prep_minutes, destination_lat, destination_lng):
+    """Haversine distance with a 1.3 road multiplier, 18 km/h, minimum 5 min."""
+    lat1, lon1, lat2, lon2 = map(math.radians, (lat, lng, destination_lat, destination_lng))
+    a = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    distance = 6371 * 2 * math.asin(math.sqrt(min(1, max(0, a))))
+    travel = max(5, math.ceil(distance * 1.3 / 18 * 60))
+    return {"prep_minutes": prep_minutes, "travel_minutes": travel,
+            "eta_minutes": prep_minutes + travel, "distance_km": round(distance, 2),
+            "estimated": True, "destination_basis": "city_centre"}
+
+
+def restaurant_search_details(restaurant, user=None, max_price=None, max_eta_minutes=None):
+    destination = CITY_CENTRES.get(restaurant.city.casefold())
+    matches = []
+    for dish in restaurant.dishes:
+        if user is not None:
+            try:
+                check_dish_eligibility(user, dish)
+            except HTTPException:
+                continue
+        if max_price is not None and dish.price > max_price:
+            continue
+        eta = estimate_delivery_eta(restaurant.lat, restaurant.lng, dish.prep_minutes, *destination) if destination else None
+        if max_eta_minutes is not None and (eta is None or eta["eta_minutes"] > max_eta_minutes):
+            continue
+        matches.append((dish, eta))
+    etas = [eta["eta_minutes"] for _, eta in matches if eta]
+    return {"eligible_dish_count": len(matches),
+            "minimum_eligible_price": min((dish.price for dish, _ in matches), default=None),
+            "estimated_eta_minutes": min(etas, default=None),
+            "eta_basis": "prep_plus_distance_to_city_centre"}
+
 def search_restaurants(
     db: Session,
     city: str,
     cuisine: str | None = None,
     open_only: bool = True,
+    *,
+    user: User | None = None,
+    pure_veg: bool = False,
+    max_price: int | None = None,
+    min_rating: float | None = None,
+    max_eta_minutes: int | None = None,
 ):
     query = select(Restaurant).where(
         Restaurant.city.ilike(city)
@@ -85,9 +135,26 @@ def search_restaurants(
     if open_only:
         query = query.where(Restaurant.is_open.is_(True))
 
-    return db.scalars(
-        query.order_by(Restaurant.rating.desc())
+    if min_rating is not None:
+        query = query.where(Restaurant.rating >= min_rating)
+
+    restaurants = db.scalars(
+        query.options(selectinload(Restaurant.dishes))
+        .order_by(Restaurant.rating.desc(), Restaurant.id)
     ).all()
+
+    results = []
+    for restaurant in restaurants:
+        # Ordinary veg discovery means eligible dishes, not a veg-only kitchen.
+        if pure_veg and (
+            not restaurant.dishes
+            or any(dish.veg_type != "veg" for dish in restaurant.dishes)
+        ):
+            continue
+        if not restaurant_search_details(restaurant, user, max_price, max_eta_minutes)["eligible_dish_count"]:
+            continue
+        results.append(restaurant)
+    return results
 
 
 def get_menu(db: Session, restaurant_id: str):
@@ -132,8 +199,16 @@ def check_dish_eligibility(user: User, dish: Dish):
             "Non-vegetarian dishes are not allowed",
         )
 
-    user_allergens = set(user.allergens or [])
-    dish_allergens = set(dish.allergens or [])
+    # Canonicalize common spellings; matching must not depend on case or spaces.
+    aliases = {"peanuts": "peanut", "tree nuts": "tree_nut", "tree nut": "tree_nut",
+               "tree_nuts": "tree_nut", "eggs": "egg", "dairy": "milk",
+               "soybeans": "soy", "soya": "soy"}
+    def canonical(value):
+        normalized = value.strip().casefold()
+        return aliases.get(normalized, normalized)
+
+    user_allergens = {canonical(value) for value in (user.allergens or [])}
+    dish_allergens = {canonical(value) for value in (dish.allergens or [])}
 
     conflicts = user_allergens.intersection(dish_allergens)
 
@@ -421,6 +496,9 @@ def preview_order(
     user: User,
     delivery_address: str,
 ):
+    delivery_address = delivery_address.strip()
+    if not 5 <= len(delivery_address) <= 500:
+        raise HTTPException(400, "Delivery address must be between 5 and 500 characters")
     cart_data = view_cart(db, user)
 
     if not cart_data["items"]:
@@ -493,11 +571,15 @@ def place_order(
     user: User,
     confirmation_id: str,
 ):
+    # Lock the cart first in every mutation/placement path to serialize checkout.
+    cart = get_user_cart(db, user.id)
     confirmation = db.scalar(
         select(OrderConfirmation).where(
             OrderConfirmation.id == confirmation_id,
             OrderConfirmation.user_id == user.id,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     if not confirmation:
@@ -524,8 +606,6 @@ def place_order(
             400,
             "Confirmation expired. Preview your order again.",
         )
-
-    cart = get_user_cart(db, user.id)
 
     if cart.id != confirmation.cart_id:
         raise HTTPException(
@@ -583,6 +663,30 @@ def place_order(
             "Cart changed. Preview the order again.",
         )
 
+    if total > 2000 and not confirmation.high_value_approved:
+        # The first approval consumes the original capability. A separate call
+        # must supply the fresh capability returned with the high-value warning.
+        next_confirmation = OrderConfirmation(
+            user_id=user.id,
+            cart_id=cart.id,
+            delivery_address=confirmation.delivery_address,
+            cart_snapshot=current_snapshot,
+            expires_at=confirmation.expires_at,
+            high_value_approved=True,
+        )
+        confirmation.consumed_at = now
+        db.add(next_confirmation)
+        db.commit()
+        db.refresh(next_confirmation)
+        return {
+            "confirmation_id": next_confirmation.id,
+            "expires_at": next_confirmation.expires_at,
+            "additional_confirmation_required": True,
+            "total": total,
+            "delivery_address": next_confirmation.delivery_address,
+            "message": "This order exceeds ₹2,000. Ask the user again, then call place_order with this new confirmation ID. Nothing has been placed.",
+        }
+
     order = Order(
         user_id=user.id,
         status="placed",
@@ -635,11 +739,14 @@ def track_order(
         select(Order).where(
             Order.id == order_id,
             Order.user_id == user.id,
-        )
+        ).with_for_update().execution_options(populate_existing=True)
     )
 
     if not order:
         raise HTTPException(404, "Order not found")
+
+    if advance_order(order):
+        db.commit()
 
     return {
         "order_id": order.id,
@@ -663,13 +770,16 @@ def cancel_order(
         select(Order).where(
             Order.id == order_id,
             Order.user_id == user.id,
-        )
+        ).with_for_update().execution_options(populate_existing=True)
     )
 
     if not order:
         raise HTTPException(404, "Order not found")
 
-    if order.status not in ("placed", "confirmed"):
+    if advance_order(order):
+        db.commit()
+
+    if order.status not in ("placed", "accepted"):
         raise HTTPException(
             400,
             "This order can no longer be cancelled",

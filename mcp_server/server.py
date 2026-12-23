@@ -7,6 +7,10 @@ from mcp.server.fastmcp import FastMCP
 from app.core.database import SessionLocal
 from app.models import User, Restaurant, Dish
 from app.services import commerce
+from app.api.auth import resolve_user, profile
+from mcp_server.schemas import (ProfileResult, RestaurantResult, MenuResult,
+    CartResult, PreviewResult, PlacementResult, TrackedOrder, CancelledOrder)
+from mcp_server.config import transport_security
 
 
 # Authenticated user context for each MCP request.
@@ -29,6 +33,7 @@ mcp = FastMCP(
     ),
     stateless_http=True,
     json_response=True,
+    transport_security=transport_security(),
 )
 
 
@@ -42,7 +47,7 @@ def get_authenticated_user(db) -> User:
     if not token:
         raise ValueError("Missing authenticated user")
 
-    user = db.get(User, token)
+    user = resolve_user(db, token)
 
     if not user:
         raise ValueError("Invalid user token")
@@ -98,15 +103,30 @@ def is_eligible_for_user(user: User, dish: Dish) -> bool:
 # ============================================================
 
 @mcp.tool()
+async def get_profile() -> ProfileResult:
+    """Read the authenticated user's current diet, allergens, city, budget and address."""
+    with SessionLocal() as db:
+        return profile(get_authenticated_user(db))
+
+
+@mcp.tool()
 async def search_restaurants(
     cuisine: str | None = None,
     open_only: bool = True,
-) -> list[dict]:
+    pure_veg: bool = False,
+    max_price: int | None = None,
+    min_rating: float | None = None,
+    max_eta_minutes: int | None = None,
+) -> list[RestaurantResult]:
     """
     Search restaurants in the authenticated user's city.
 
     Only restaurants with at least one dish compatible with the
     user's registered dietary preferences and allergens are returned.
+    Ordinary vegetarian searches include mixed-menu restaurants.
+    Set pure_veg=true ONLY for explicit pure/100% vegetarian requests.
+    max_price is a per-dish ceiling, not a restaurant price band.
+    ETA is prep plus estimated travel to the user's city centre, not live routing.
     """
 
     with SessionLocal() as db:
@@ -117,24 +137,20 @@ async def search_restaurants(
             city=user.city,
             cuisine=cuisine,
             open_only=open_only,
+            user=user,
+            pure_veg=pure_veg,
+            max_price=max_price,
+            min_rating=min_rating,
+            max_eta_minutes=max_eta_minutes,
         )
 
         results = []
 
         for restaurant in restaurants:
-            menu = commerce.get_menu(db, restaurant.id)
-
-            eligible_count = sum(
-                1
-                for dish in menu["dishes"]
-                if is_eligible_for_user(user, dish)
-            )
-
-            if eligible_count == 0:
-                continue
-
             restaurant_data = serialize_restaurant(restaurant)
-            restaurant_data["eligible_dish_count"] = eligible_count
+            restaurant_data.update(commerce.restaurant_search_details(
+                restaurant, user, max_price, max_eta_minutes,
+            ))
 
             results.append(restaurant_data)
 
@@ -146,7 +162,7 @@ async def search_restaurants(
 # ============================================================
 
 @mcp.tool()
-async def get_menu(restaurant_id: str) -> dict:
+async def get_menu(restaurant_id: str) -> MenuResult:
     """
     Get a restaurant's menu and mark each dish's dietary eligibility.
     """
@@ -181,7 +197,7 @@ async def get_menu(restaurant_id: str) -> dict:
 async def add_to_cart(
     dish_id: str,
     quantity: int = 1,
-) -> dict:
+) -> CartResult:
     """
     Add a dish to the cart.
 
@@ -208,7 +224,7 @@ async def add_to_cart(
 async def set_cart_quantity(
     dish_id: str,
     quantity: int,
-) -> dict:
+) -> CartResult:
     """
     Set a dish's cart quantity to an exact value between 1 and 20.
 
@@ -234,7 +250,7 @@ async def set_cart_quantity(
 async def remove_from_cart(
     dish_id: str,
     quantity: int = 1,
-) -> dict:
+) -> CartResult:
     """
     Remove a specified number of units from a cart item.
 
@@ -258,7 +274,7 @@ async def remove_from_cart(
 # ============================================================
 
 @mcp.tool()
-async def clear_cart() -> dict:
+async def clear_cart() -> CartResult:
     """Remove all items from the authenticated user's cart."""
 
     with SessionLocal() as db:
@@ -275,7 +291,7 @@ async def clear_cart() -> dict:
 # ============================================================
 
 @mcp.tool()
-async def view_cart() -> dict:
+async def view_cart() -> CartResult:
     """Return the actual current cart contents and total."""
 
     with SessionLocal() as db:
@@ -291,7 +307,7 @@ async def view_cart() -> dict:
 @mcp.tool()
 async def preview_order(
     delivery_address: str,
-) -> dict:
+) -> PreviewResult:
     """
     Preview the current cart before ordering.
 
@@ -317,12 +333,15 @@ async def preview_order(
 @mcp.tool()
 async def place_order(
     confirmation_id: str,
-) -> dict:
+) -> PlacementResult:
     """
     Place an order using a valid, unexpired preview confirmation.
 
     Only call after explicit user approval. The backend verifies
     that the cart has not changed since the preview.
+    Above ₹2,000, the first call does NOT place an order: it returns
+    additional_confirmation_required and a NEW confirmation_id.
+    Ask the user again before calling with the new ID. Never auto-retry it.
     """
 
     with SessionLocal() as db:
@@ -342,7 +361,7 @@ async def place_order(
 @mcp.tool()
 async def track_order(
     order_id: str,
-) -> dict:
+) -> TrackedOrder:
     """Track an order belonging to the authenticated user."""
 
     with SessionLocal() as db:
@@ -362,7 +381,7 @@ async def track_order(
 @mcp.tool()
 async def cancel_order(
     order_id: str,
-) -> dict:
+) -> CancelledOrder:
     """Cancel an eligible order belonging to the authenticated user."""
 
     with SessionLocal() as db:
@@ -411,7 +430,7 @@ class BearerAuthMiddleware:
 
         # Validate token against the users table.
         with SessionLocal() as db:
-            user = db.get(User, token)
+            user = resolve_user(db, token)
 
             if not user:
                 await self.send_unauthorized(send)

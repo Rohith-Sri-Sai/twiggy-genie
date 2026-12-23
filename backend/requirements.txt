@@ -10,3 +10,5 @@ langchain-groq
 langchain-mcp-adapters
 langgraph
 python-dotenv
+pwdlib[argon2]>=0.3,<1
+email-validator>=2,<3
