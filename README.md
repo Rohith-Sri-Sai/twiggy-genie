@@ -2,23 +2,23 @@
 
 A food-commerce backend, authenticated Streamable HTTP MCP server, and Next.js ordering workspace using the same commerce tools. Built on the supplied 120 restaurants / 3,000 dishes in six cities; no synthetic replacement catalogue.
 
-**Status:** locally implemented and exercised; not publicly deployed or declared fully evaluated. The integrated model's daily Groq quota blocked the fresh full evaluation. Existing poor baseline results are preserved, not disguised as success.
+**Status:** locally implemented and exercised with Gemini, authenticated MCP, browser flows and Linux containers. The latest complete local 25-intent run scored 23/25; the subsequent security/deployment changes have targeted verification, not a new full benchmark. No public deployment has been completed. Historical baselines remain preserved. Dashboard deployment instructions: `DEPLOYMENT.md`.
 
 ## Local setup (Windows PowerShell)
 
-Run from the repository root. Python 3.13, Node/npm, Docker Desktop and a Groq API key are needed. Do not overwrite an existing `.env` or delete its database volume.
+Run from the repository root. Python 3.13, Node/npm, Docker Desktop and a Google API key are needed for the default Gemini provider. Groq remains an explicit alternative via `LLM_PROVIDER=groq`. Do not overwrite an existing `.env` or delete its database volume.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
 # On a fresh checkout only:
 Copy-Item .env.example .env
-# Edit .env: set database credentials and GROQ_API_KEY.
+# Edit .env: set database credentials and GOOGLE_API_KEY (never commit secrets).
 docker compose up -d db
 $env:PYTHONPATH = 'backend'
 .\.venv\Scripts\python.exe -m alembic upgrade head
-# FRESH database only: the existing seeder clears catalogue rows.
-.\.venv\Scripts\python.exe backend/scripts/seed_data.py
+# Safe initializer: preserve an already populated catalogue.
+.\.venv\Scripts\python.exe backend/scripts/seed_data.py --if-empty
 ```
 
 Keep the existing database if already seeded. The current migration head is `b73ea09c2140`. Launch each server in a separate root PowerShell terminal:
@@ -46,7 +46,7 @@ Open `http://127.0.0.1:3000`, create an account and set address, city, diet, all
 
 - Signup/login with Argon2 hashes and expiring hashed bearer sessions; profile editing and per-user carts/orders.
 - Restaurant search: cuisine, eligible vegetarian/Jain food, explicit pure-veg, price, rating and approximate city-centre ETA.
-- Streaming Groq chat with visible tool calls, backend cart readbacks and multi-turn edits.
+- Streaming Gemini/Groq chat with visible tool calls, backend cart readbacks and multi-turn edits.
 - Menu eligibility, add/set/remove/clear cart, preview, explicit confirmation, high-value extra approval, order history and live demo tracking.
 - Backend diet/allergen/availability/quantity guardrails, expiring snapshot-bound confirmations, serialized checkout and consumed-confirmation replay rejection.
 
@@ -73,7 +73,7 @@ $env:PYTHONPATH = 'backend'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe -m unittest backend.test_web evaluations.test_runner -v
 .\.venv\Scripts\python.exe scripts/smoke_mcp.py
-# Real LLM calls; requires available Groq quota:
+# Real LLM calls; requires available quota for the configured provider:
 .\.venv\Scripts\python.exe -m evaluations.runner --limit 25 --pause 3 --timeout 90 --output evaluations/results/fresh25.json
 # Frontend, from frontend/:
 npm test
@@ -88,11 +88,15 @@ The network smoke creates and removes only its own users. Unit/integration servi
 | Historical 25 distinct intents, disjoint interrupted shards | 7 passed / 18 failed; 2 reported response violations | Pre-integration baseline, not a clean uninterrupted run; six execution errors and incomplete expectations preserved |
 | Historical average calls / latency | 1.24 MCP calls; 23.49 seconds/case | Recorded measurements, not a target or performance guarantee |
 | Integrated version-2 pilot, IDs 12/1/5 | 1 passed, 1 quota-blocked, 1 not run | Egg-allergy response passed; subsequent request hit the 100-request daily quota |
+| Complete Gemini version-3 local run, 25 supplied intents | 23 passed / 2 non-passes; 0 detected constraint violations; 4 unverified assertions | Missing named restaurant and unavailable qualifying dessert produced appropriate unavailability responses; original scoring retained |
+| Gemini run average calls / latency | 5.24 tool calls; 17.78 seconds/case | Local run before subsequent security/deployment hardening, not a hosted-performance claim |
+| Targeted injection probes | 5/5 in the reviewed probe run | Live model/MCP with labelled in-memory malicious name fixtures; no production catalogue changes |
+| Linux-container release smoke | Fresh 120/3,000 seed; redeploy retained cart; 12 MCP tools; Gemini cart response | Separate disposable database/network; no orders placed; resources removed |
 | API cost | unknown (`null`) | No fabricated free/zero-cost claim |
 
-The historical baseline predates evaluator fixes for Unicode menu names and unsafe allergy-waiver wording. New runs record evaluator version 2. Do not attribute scoring-method changes to model improvements. Exact evidence and reproduction: `evaluations/README.md`, `evaluations/FINDINGS.md`, and JSON reports in `evaluations/results/`.
+The historical baseline predates evaluator fixes for Unicode menu names and unsafe allergy-waiver wording. The complete Gemini run records evaluator version 3, including ID/price disambiguation and recorded user consent for unavailable-dish alternatives. Do not attribute scoring-method changes to model improvements. Raw JSON remains local and Git-ignored, including `evaluations/results/gemini_latest_25.json` and `evaluations/results/prompt_injection_review_verified.json`. No unknown cost or unverified assertion is promoted to a pass.
 
-Browser verification exercised a real temporary registered account through the Next proxy: signup/login, profile hydration, catalogue/menu, disabled unsafe dishes, cart quantity edit, preview with zero prior orders, explicit placement, actual order history and emptied cart. Real Groq/MCP web smoke also demonstrated high-value first approval with zero orders and second approval with one order. This does not replace a successful fresh 25-intent run.
+Browser verification exercised a real temporary registered account through the Next proxy: signup/login, profile hydration, catalogue/menu, disabled unsafe dishes, cart quantity edit, preview with zero prior orders, explicit placement, actual order history and emptied cart. Real Groq/MCP web smoke also demonstrated high-value first approval with zero orders and second approval with one order. This does not prove public-hosting interoperability.
 
 ## Deployment boundary
 

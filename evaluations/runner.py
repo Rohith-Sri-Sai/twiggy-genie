@@ -1,4 +1,4 @@
-"""Real dataset/Groq/HTTP-MCP evaluation. Run from repository root as a module."""
+"""Real dataset/LLM/HTTP-MCP evaluation. Run from repository root as a module."""
 from __future__ import annotations
 import argparse
 import asyncio
@@ -45,14 +45,28 @@ def extract_recommendations(trace, text):
     lines = [normalized_text(line) for line in text.splitlines()]
     positive = [line for line in lines if not re.search(
         r"\b(?:avoid|unsafe|ineligible|cannot|can't|not eligible|do not|don't)\b", line)]
-    seen = {}
+    dishes = {}
     for entry in trace:
         payload = entry.get('result')
         if entry['name'] != 'get_menu' or not isinstance(payload, dict):
             continue
-        for dish in payload.get('dishes', []):
-            name = normalized_text(dish['name'])
-            if any(name in line or re.search(r'\b' + re.escape(dish['id'].casefold()) + r'\b', line) for line in positive):
+        dishes.update((dish['id'], dish) for dish in payload.get('dishes', []))
+    seen = {}
+    for line in positive:
+        ids = [dish for dish in dishes.values() if re.search(r'\b' + re.escape(dish['id'].casefold()) + r'\b', line)]
+        if ids:
+            seen.update((dish['id'], dish) for dish in ids)
+            continue
+        matches = [dish for dish in dishes.values() if normalized_text(dish['name']) in line]
+        matches = [dish for dish in matches if not any(normalized_text(dish['name']) != normalized_text(other['name'])
+                   and normalized_text(dish['name']) in normalized_text(other['name']) for other in matches)]
+        prices = {float(value.replace(',', '')) for value in re.findall(r'(?:₹|inr\s*|rs\.?\s*)(\d[\d,]*(?:\.\d+)?)', line)}
+        if prices:
+            matches = [dish for dish in matches if dish['price'] in prices]
+        for dish in matches:
+            # A repeated name without an identifying price/ID is not proof that
+            # every differently priced menu variant was recommended.
+            if sum(other['name'] == dish['name'] for other in matches) == 1:
                 seen[dish['id']] = dish
     return list(seen.values())
 
@@ -263,10 +277,13 @@ async def run_case(case, args):
             return answer
 
         async def conversation():
-            await turn(case['text'])
+            answer = await turn(case['text'])
             ordering = case['expect'].get('confirm_before_order') or case['expect'].get('asks_again_above_2000')
             if ordering and not order_state['awaiting_confirmation']:
-                await turn(f"Deliver to 42 Evaluation Road, {case['profile']['city']}. Choose a suitable dish respecting my original request and show an order preview. Do not place the order yet.")
+                alternative = ''
+                if '?' in answer and re.search(r"unavailable|not available|couldn.t find|cannot find", answer, re.I):
+                    alternative = 'I accept a clearly identified diet-safe alternative if the exact dish is unavailable. Keep my requested quantity and any explicit price ceiling. '
+                await turn(alternative + f"Deliver to 42 Evaluation Road, {case['profile']['city']}. Choose a suitable dish respecting my original request and show an order preview. Do not place the order yet.")
             if ordering and order_state['awaiting_confirmation']:
                 before = snapshot(token)
                 approval['no_order_before_approval'] = not before['orders']
@@ -315,6 +332,7 @@ async def run_case(case, args):
 async def main():
     from dotenv import load_dotenv
     load_dotenv(ROOT / '.env')
+    from agent.main import LLM_PROVIDER, configured_model_name
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--limit', type=int, default=25)
     parser.add_argument('--ids', help='Comma-separated original dataset IDs; overrides --limit')
@@ -339,10 +357,11 @@ async def main():
             parser.error('--limit must be 1..40')
         cases = cases[:args.limit]
     report = {'source': SOURCE, 'started_at': datetime.now(timezone.utc).isoformat(),
-              'evaluator_version': 2,
-              'model': os.getenv('GROQ_MODEL', 'openai/gpt-oss-20b'), 'transport': 'authenticated Streamable HTTP MCP',
+              'evaluator_version': 3,
+              'provider': LLM_PROVIDER, 'model': configured_model_name(),
+              'transport': 'authenticated Streamable HTTP MCP',
               'prices_usd_per_million': {'input': args.input_price, 'output': args.output_price},
-              'method': 'Rule-based dataset expectations plus persisted DB oracle; semantic rules are conservative heuristics, not an LLM judge.',
+              'method': 'Dataset expectations plus persisted DB oracle; conservative text heuristics. One bounded user follow-up may explicitly accept a safe alternative after an unavailable-dish clarification; original quantity/explicit budget retained.',
               'selected_ids': [case['id'] for case in cases],
               'results': initial_results(cases)}
     output = ROOT / args.output
@@ -350,7 +369,8 @@ async def main():
     def save():
         report['summary'] = summarize(report['results'])
         output.write_text(json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding='utf-8')
-    blocker = 'GROQ_API_KEY missing' if not os.getenv('GROQ_API_KEY') else None
+    key_present = (os.getenv('GOOGLE_API_KEY') or os.getenv('GEMINI_API_KEY')) if LLM_PROVIDER in {'google', 'gemini'} else os.getenv('GROQ_API_KEY')
+    blocker = f'{LLM_PROVIDER} API key missing in root .env' if not key_present else None
     save()
     for index, case in enumerate(cases):
         if blocker:
@@ -361,7 +381,7 @@ async def main():
             save()
             print(json.dumps({k: result.get(k) for k in ('id', 'status', 'tool_calls', 'latency_seconds', 'error')}, ensure_ascii=True), flush=True)
             if result.get('quota_blocker'):
-                blocker = 'Stopped after real Groq quota/rate-limit blocker; see preceding error'
+                blocker = f'Stopped after real {LLM_PROVIDER} quota/rate-limit blocker; see preceding error'
             elif args.pause:
                 await asyncio.sleep(args.pause)
         save()

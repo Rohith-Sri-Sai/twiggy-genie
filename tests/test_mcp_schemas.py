@@ -4,6 +4,18 @@ from mcp_server.server import mcp
 
 
 class McpSchemaTests(unittest.TestCase):
+    def test_profile_accepts_an_eval_user_without_a_saved_address(self):
+        from app.api.auth import profile
+        from app.models import User
+        from jsonschema import validate
+        user = User(diet='veg', allergens=[], city='Bengaluru', budget=500)
+        tool = mcp._tool_manager.get_tool('get_profile')
+        for address in (None, 'RGIPT Bengaluru Main Road'):
+            user.address = address
+            _, structured = tool.fn_metadata.convert_result(profile(user))
+            validate(structured, tool.output_schema)
+            self.assertEqual(structured['address'], address)
+
     def test_both_placement_variants_match_the_published_schema(self):
         from datetime import datetime, timezone
         from jsonschema import validate
