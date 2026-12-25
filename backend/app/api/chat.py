@@ -17,7 +17,7 @@ from agent.main import (MCP_URL, MultiServerMCPClient, build_agent, handle_order
                         is_explicit_yes, is_explicit_no, reset_pending_order,
                         output_text, parse_payload, checked_payload,
                         canonical_provider, configured_providers, format_order_preview,
-                        RestaurantCartConflict)
+                        RestaurantCartConflict, CartReplacementConsentRequired)
 
 router = APIRouter(prefix='/api')
 MAX_SESSIONS = 256
@@ -233,7 +233,7 @@ async def chat(request: ChatRequest, http_request: Request,
                         yield event('token', text=response_text)
                     session.history = (session.history + [{'role':'user','content':request.message},
                         {'role':'assistant','content':response_text[-12000:]}])[-6:]
-        except RestaurantCartConflict as exc:
+        except (RestaurantCartConflict, CartReplacementConsentRequired) as exc:
             reset_pending_order(session.order_state)
             response_text = str(exc)  # Fixed class-owned copy, never the raw MCP error.
             try:

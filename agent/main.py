@@ -98,6 +98,10 @@ RESTAURANT DISCOVERY:
    "no non-veg items". Egg dishes do not count as vegetarian.
 7. If a pure-vegetarian search is empty, explain that no exclusively
    vegetarian menu matches; do not imply vegetarian options are absent.
+8. For a broad restaurant search, state the actual number of tool matches and
+   list all matching restaurants in compact one-line entries. Do not silently
+   shorten the list to five. If the user asks for top/best N, show only that N
+   and clearly say it is a shortlist, not the complete set of matches.
 
 MENU RULES:
 1. Use get_menu to retrieve dishes.
@@ -128,6 +132,9 @@ CART MANAGEMENT:
     or replace the current cart to add food from another restaurant. Explain
     the conflict and ask whether to keep the current cart or replace it; wait
     for the user's explicit choice before clearing anything.
+    Ask item-variant and cart-replacement questions separately. A reply like
+    "combo" selects a variant; it does not permit clearing the existing cart.
+    For replacement, ask the user to say "replace my cart" explicitly.
 
 ORDERING FLOW:
 Search → Menu → Cart → Preview → Explicit approval.
@@ -225,6 +232,12 @@ def parse_payload(value):
 # SAFE MCP TOOL WRAPPER
 # ============================================================
 
+class CartReplacementConsentRequired(ValueError):
+    def __init__(self):
+        super().__init__('I haven’t cleared your existing cart. Choosing a dish variant does not confirm cart replacement. '
+            'Would you like to keep your current cart, or replace it? Say “replace my cart” to replace it.')
+
+
 class RestaurantCartConflict(ValueError):
     """Known backend rejection, with a fixed customer-safe explanation."""
     def __init__(self):
@@ -272,7 +285,7 @@ def make_safe_tool(original, catalogue=None, order_state=None):
             payload = {**payload, 'dishes': [dish for dish in payload['dishes'] if dish['price'] <= limit]}
         if catalogue is not None:
             if original.name == 'search_restaurants' and isinstance(payload, list):
-                catalogue['restaurants'] = payload[:5]
+                catalogue['restaurants'] = payload
             elif original.name == 'get_menu' and isinstance(payload, dict):
                 fields = ('id', 'name', 'price', 'prep_minutes', 'spice_level', 'allergens', 'eligible_for_user')
                 eligible = [dish for dish in payload.get('dishes', []) if dish.get('eligible_for_user')]
@@ -461,6 +474,14 @@ def cart_edit_only(text):
              or re.match(r'\s*(?:(?:please|kindly)\s+|(?:can|could|would|will)\s+you\s+)*(?:add|remove|change|set|make|clear)\b', text, re.I)))
 
 
+def cart_clear_requested(text):
+    text = normalize_confirmation(text).rstrip('?').strip()
+    return bool(re.fullmatch(
+        r'(?:(?:yes|ok|okay)[,\s]+)?(?:(?:can|could|would) you )?(?:please )?'
+        r'(?:clear|empty|replace) (?:(?:my|the|this|current|existing|old|previous) )*cart'
+        r'(?:,? (?:and|then|with) .+)?', text))
+
+
 def canonical_provider(provider=None):
     value = LLM_PROVIDER if provider is None else provider
     if value == 'google':
@@ -644,6 +665,16 @@ def build_agent(mcp_tools, order_state, provider=None):
     async def guarded_clear_cart() -> str:
         """Remove all items from the user's cart."""
 
+        cart = checked_payload(await original_view_cart.ainvoke({}))
+        if not isinstance(cart, dict) or 'items' not in cart:
+            raise ValueError('Unable to verify the cart before clearing')
+        if not cart['items']:
+            return output_text(cart)
+        messages = order_state.get('human_messages', [])
+        if not cart_clear_requested(messages[-1] if messages else '') or order_state.get('cart_clear_used'):
+            reset_pending_order(order_state)
+            raise CartReplacementConsentRequired()
+        order_state['cart_clear_used'] = True
         return await execute_cart_mutation(
             original_clear,
             {},
@@ -733,6 +764,7 @@ def build_agent(mcp_tools, order_state, provider=None):
         turn = getattr(human, 'id', None) or id(human)
         if profile_cache.get('turn') != turn:
             order_state['cancellation_used'] = False
+            order_state['cart_clear_used'] = False
             order_state['human_messages'] = [output_text(message.content)
                 for message in request.messages if message.type == 'human'][-6:]
             text = output_text(getattr(human, 'content', ''))
