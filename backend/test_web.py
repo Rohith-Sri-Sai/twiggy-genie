@@ -143,7 +143,7 @@ class WebTests(unittest.TestCase):
                 self.advanced_past_preview = True
                 raise AssertionError('Stream continued after preview')
         generations = []
-        def offline_build(tools,state):
+        def offline_build(tools,state,provider=None):
             instance = OfflineGeneration(state)
             generations.append(instance)
             return instance

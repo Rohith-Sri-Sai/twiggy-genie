@@ -47,8 +47,12 @@ Open `http://127.0.0.1:3000`, create an account and set address, city, diet, all
 - Signup/login with Argon2 hashes and expiring hashed bearer sessions; profile editing and per-user carts/orders.
 - Restaurant search: cuisine, eligible vegetarian/Jain food, explicit pure-veg, price, rating and approximate city-centre ETA.
 - Streaming Gemini/Groq chat with visible tool calls, backend cart readbacks and multi-turn edits.
+- Per-conversation manual provider selection; configured providers only, server-side keys, no cross-provider replay after failures. Switching clears pending approval but preserves the persisted cart; request checkout again for a fresh preview.
+- Readable order summaries instead of transport JSON. Cart-only edits do not automatically start checkout.
 - Menu eligibility, add/set/remove/clear cart, preview, explicit confirmation, high-value extra approval, order history and live demo tracking.
 - Backend diet/allergen/availability/quantity guardrails, expiring snapshot-bound confirmations, serialized checkout and consumed-confirmation replay rejection.
+
+To enable both providers, configure `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) and `GROQ_API_KEY` on the **backend**, not the frontend or MCP service. `LLM_PROVIDER` supplies the initial default; `GEMINI_MODEL` and `GROQ_MODEL` select server-owned models. A configured key does not guarantee available quota. If rate-limited, manually switch and inspect the cart before repeating a mutation.
 
 The default budget is a soft preference, not permission to silently alter an order. Above INR 2,000, a separate second approval is required. ETAs are approximate; the 15-second simulator is accelerated and not real courier timing. No payments are collected.
 

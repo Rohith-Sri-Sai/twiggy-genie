@@ -446,6 +446,28 @@ pre {
   padding: 7px 14px;
   min-height: 36px;
 }
+.provider-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 10px 2px 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.provider-control select {
+  width: auto;
+  min-height: 44px;
+  padding: 7px 10px;
+}
+.provider-control select:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.provider-control > span {
+  flex: 1 1 220px;
+  font-size: 10px;
+}
 .cart-panel {
   border-left: 1px solid var(--line);
   padding: 36px 0 24px 30px;

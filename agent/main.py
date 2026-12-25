@@ -119,6 +119,11 @@ CART MANAGEMENT:
 9. Never invent cart quantities or totals.
 10. Any cart mutation invalidates the previous order preview.
 11. Always preview the updated cart before placing an order.
+12. A request only to add/remove/change cart items is not a checkout request.
+    Make the requested edit, show the verified cart total, and ask whether the
+    user wants anything else or checkout. Do not preview automatically for
+    "add to my cart". Explicit "order", "checkout" or "preview" requests can
+    proceed to a preview, but never place an order without the approval gate.
 
 ORDERING FLOW:
 Search → Menu → Cart → Preview → Explicit approval.
@@ -416,20 +421,54 @@ def delivery_address_allowed(address, profile, human_messages, previous_address=
     return bool(profile.get('address')) and target == normalized(profile['address'])
 
 
-def configured_model_name():
-    return GEMINI_MODEL if LLM_PROVIDER in {'google', 'gemini'} else GROQ_MODEL
+def format_order_preview(payload):
+    lines = ['Review your order']
+    for item in payload.get('items', []):
+        lines.append(f"{item['name']} × {item['quantity']} — ₹{item['line_total']:,}")
+    lines.extend([f"Deliver to: {payload['delivery_address']}", f"Total: ₹{payload['total']:,}"])
+    if payload.get('within_budget') is False:
+        lines.append('Above your saved budget.')
+    elif payload.get('within_budget') is True:
+        lines.append('Within your budget.')
+    lines.extend(['Nothing has been placed yet.',
+                  'Say yes to place this order, or tell me what to change.'])
+    return '\n'.join(lines)
 
 
-def build_model():
-    if LLM_PROVIDER in {'google', 'gemini'}:
+def cart_edit_only(text):
+    return bool(re.search(r'\b(?:add|remove|change|set|make|clear)\b', text, re.I)
+        and not re.search(r'\b(?:checkout|check\s+out|order|preview|buy|purchase)\b', text, re.I)
+        and (re.search(r'\bcart\b', text, re.I)
+             or re.match(r'\s*(?:(?:please|kindly)\s+|(?:can|could|would|will)\s+you\s+)*(?:add|remove|change|set|make|clear)\b', text, re.I)))
+
+
+def canonical_provider(provider=None):
+    value = LLM_PROVIDER if provider is None else provider
+    if value == 'google':
+        value = 'gemini'
+    if value not in {'gemini', 'groq'}:
+        raise ValueError('Provider must be gemini or groq')
+    return value
+
+
+def configured_providers():
+    return {'gemini': bool((os.getenv('GOOGLE_API_KEY') or os.getenv('GEMINI_API_KEY') or '').strip()),
+            'groq': bool(os.getenv('GROQ_API_KEY', '').strip())}
+
+
+def configured_model_name(provider=None):
+    return GEMINI_MODEL if canonical_provider(provider) == 'gemini' else GROQ_MODEL
+
+
+def build_model(provider=None):
+    provider = canonical_provider(provider)
+    if provider == 'gemini':
         from langchain_google_genai import ChatGoogleGenerativeAI
         key = os.getenv('GOOGLE_API_KEY') or os.getenv('GEMINI_API_KEY')
         if not key:
             raise RuntimeError('Add GOOGLE_API_KEY or GEMINI_API_KEY to the root .env file')
         return ChatGoogleGenerativeAI(model=GEMINI_MODEL, api_key=key,
             vertexai=False, max_tokens=2048, timeout=30, max_retries=1)
-    if LLM_PROVIDER != 'groq':
-        raise ValueError('LLM_PROVIDER must be groq, google, or gemini')
     return ChatGroq(
         model=GROQ_MODEL,
         temperature=0.2,
@@ -440,7 +479,7 @@ def build_model():
     )
 
 
-def build_agent(mcp_tools, order_state):
+def build_agent(mcp_tools, order_state, provider=None):
     """Build the agent with guarded cart and order operations."""
 
     tool_map = {
@@ -601,6 +640,11 @@ def build_agent(mcp_tools, order_state):
     ) -> str:
         """Preview the cart and create an order confirmation."""
 
+        human_messages = order_state.get('human_messages', [])
+        if human_messages and cart_edit_only(human_messages[-1]):
+            reset_pending_order(order_state)
+            return 'No preview was created: the user requested a cart edit only. Show the verified cart and ask whether they want anything else or checkout.'
+
         needs_address = order_state.get('address_reconfirmation_required', False)
         address_messages = order_state.get('address_messages', order_state.get('human_messages', []))
         if not delivery_address_allowed(delivery_address, order_state.get('profile_snapshot', {}),
@@ -660,7 +704,7 @@ def build_agent(mcp_tools, order_state):
     # GROQ MODEL
     # --------------------------------------------------------
 
-    model = build_model()
+    model = build_model() if provider is None else build_model(provider)
     profile_cache = {}
 
     @dynamic_prompt
@@ -779,10 +823,11 @@ async def handle_order_approval(
             order_state['last_order_id'] = payload['order_id']
             reset_pending_order(order_state)
 
-            return (
-                "ORDER PLACED SUCCESSFULLY\n\n"
-                + output_text(payload)
-            )
+            return (f"Order placed\nTotal: ₹{payload['total']:,}\n"
+                    f"Deliver to: {payload['delivery_address']}\n"
+                    f"Status: {payload.get('status', 'placed').replace('_', ' ').title()}\n"
+                    f"Order ID: {payload['order_id']}\n"
+                    'You can ask me to track your order.')
 
         reset_pending_order(order_state)
 
