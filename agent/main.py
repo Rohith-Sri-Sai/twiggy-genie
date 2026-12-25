@@ -124,6 +124,10 @@ CART MANAGEMENT:
     user wants anything else or checkout. Do not preview automatically for
     "add to my cart". Explicit "order", "checkout" or "preview" requests can
     proceed to a preview, but never place an order without the approval gate.
+13. A cart can contain dishes from only one restaurant. Do not silently clear
+    or replace the current cart to add food from another restaurant. Explain
+    the conflict and ask whether to keep the current cart or replace it; wait
+    for the user's explicit choice before clearing anything.
 
 ORDERING FLOW:
 Search → Menu → Cart → Preview → Explicit approval.
@@ -221,15 +225,30 @@ def parse_payload(value):
 # SAFE MCP TOOL WRAPPER
 # ============================================================
 
+class RestaurantCartConflict(ValueError):
+    """Known backend rejection, with a fixed customer-safe explanation."""
+    def __init__(self):
+        super().__init__('That item wasn’t added: your cart already has items from another restaurant. '
+            'Each order can contain items from only one restaurant. Nothing has been cleared to resolve this conflict. '
+            'Would you like to keep your current cart, or replace it with an order from the other restaurant?')
+
+
+def raise_tool_error(value):
+    # Only classify actual error results, never ordinary catalogue/profile text.
+    if 'Your cart contains items from another restaurant. Clear it first.' in output_text(value):
+        raise RestaurantCartConflict()
+    raise ValueError('MCP tool returned an error')
+
+
 def checked_payload(value):
     """Reject MCP errors even when returned as content instead of exceptions."""
     if getattr(value, 'isError', False) or (isinstance(value, dict) and value.get('isError')):
-        raise ValueError('MCP tool returned an error')
+        raise_tool_error(value)
     payload = parse_payload(value)
     if isinstance(payload, dict) and (payload.get('error') or payload.get('detail')):
-        raise ValueError('MCP tool returned an error')
+        raise_tool_error(payload)
     if isinstance(payload, str) and payload.lower().lstrip().startswith(('error executing tool', 'error:', 'tool error')):
-        raise ValueError('MCP tool returned an error')
+        raise_tool_error(payload)
     return payload
 
 

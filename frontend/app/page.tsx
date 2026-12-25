@@ -334,10 +334,17 @@ export default function Home() {
         if (event.type === "order") setOrder(event.order as Order);
         if (event.type === "error") {
           const message = event.message || "The assistant reported an error.";
-          setError(
+          const failure =
             event.code === "provider_rate_limit"
               ? `${message} You can manually choose another configured provider below, or wait and try later. Nothing will be resent automatically; check your cart before sending a new message.`
-              : message,
+              : message;
+          setError(failure);
+          setMessages((m) =>
+            m.map((x) =>
+              x.id === assistantId
+                ? { ...x, text: x.text ? `${x.text}\n\n${failure}` : failure }
+                : x,
+            ),
           );
         }
         if (
@@ -350,11 +357,19 @@ export default function Home() {
       await refreshCart();
     } catch (e) {
       if (version !== sessionVersion.current) return;
-      if ((e as Error).name !== "AbortError") setError((e as Error).message);
-      else
-        setNotice(
-          "Response stopped. Any completed server actions remain in effect.",
-        );
+      const failure =
+        (e as Error).name === "AbortError"
+          ? "Response stopped. Any completed server actions remain in effect. Review your cart before continuing."
+          : (e as Error).message;
+      if ((e as Error).name !== "AbortError") setError(failure);
+      else setNotice(failure);
+      setMessages((m) =>
+        m.map((x) =>
+          x.id === assistantId
+            ? { ...x, text: x.text ? `${x.text}\n\n${failure}` : failure }
+            : x,
+        ),
+      );
     } finally {
       if (version === sessionVersion.current) {
         setStreaming(false);

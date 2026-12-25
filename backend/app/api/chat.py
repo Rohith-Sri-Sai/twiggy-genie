@@ -16,7 +16,8 @@ from app.schemas.web import ChatRequest, ProviderSwitchRequest
 from agent.main import (MCP_URL, MultiServerMCPClient, build_agent, handle_order_approval,
                         is_explicit_yes, is_explicit_no, reset_pending_order,
                         output_text, parse_payload, checked_payload,
-                        canonical_provider, configured_providers, format_order_preview)
+                        canonical_provider, configured_providers, format_order_preview,
+                        RestaurantCartConflict)
 
 router = APIRouter(prefix='/api')
 MAX_SESSIONS = 256
@@ -225,8 +226,26 @@ async def chat(request: ChatRequest, http_request: Request,
                     cart = checked_payload(await tool_map['view_cart'].ainvoke({}))
                     session.cart_signature = json.dumps(cart, sort_keys=True, default=str)
                     yield event('cart', cart=cart)
+                    if not response_text.strip():
+                        response_text = (f"I couldn’t complete a clear reply. Your current cart total is ₹{cart['total']:,}. "
+                            'Please review the cart before continuing; completed actions may already be reflected there. '
+                            'Tell me what you would like to do next.')
+                        yield event('token', text=response_text)
                     session.history = (session.history + [{'role':'user','content':request.message},
                         {'role':'assistant','content':response_text[-12000:]}])[-6:]
+        except RestaurantCartConflict as exc:
+            reset_pending_order(session.order_state)
+            response_text = str(exc)  # Fixed class-owned copy, never the raw MCP error.
+            try:
+                cart = checked_payload(await tool_map['view_cart'].ainvoke({}))
+                session.cart_signature = json.dumps(cart, sort_keys=True, default=str)
+                response_text += f"\nCurrent cart total: ₹{cart['total']:,}."
+                yield event('cart', cart=cart)
+            except Exception:
+                response_text += '\nPlease refresh the cart to check its current contents.'
+            session.history = (session.history + [{'role':'user','content':request.message},
+                {'role':'assistant','content':response_text}])[-6:]
+            yield event('token', text=response_text)
         except asyncio.CancelledError:
             reset_pending_order(session.order_state)
             remember_interrupted_turn(session, request.message)
