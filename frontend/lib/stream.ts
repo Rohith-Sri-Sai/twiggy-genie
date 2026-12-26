@@ -1,3 +1,5 @@
+export type ChatProvider = "gemini" | "groq";
+
 export type StreamEvent = {
   type: string;
   text?: string;
@@ -8,6 +10,9 @@ export type StreamEvent = {
   order?: unknown;
   message?: string;
   conversation_id?: string;
+  provider?: ChatProvider;
+  switched?: boolean;
+  code?: string;
 };
 export async function consumeSSE(
   stream: ReadableStream<Uint8Array>,

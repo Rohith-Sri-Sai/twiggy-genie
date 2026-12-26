@@ -10,11 +10,19 @@ import {
   Restaurant,
   money,
 } from "../lib/api";
-import { consumeSSE } from "../lib/stream";
+import { ChatProvider, consumeSSE } from "../lib/stream";
 import { AccountForm } from "../components/account";
 import { Explore } from "../components/explore";
+import { Icon } from "../components/icon";
 
 type Message = { id: string; role: "user" | "assistant"; text: string };
+type ProviderOption = { id: ChatProvider; name: string; available: boolean };
+type ProviderResult = {
+  conversation_id: string;
+  provider: ChatProvider;
+  switched: boolean;
+  message?: string;
+};
 type Trace = {
   id: string;
   name: string;
@@ -38,6 +46,13 @@ export default function Home() {
   const [traces, setTraces] = useState<Trace[]>([]);
   const [draft, setDraft] = useState("");
   const [conversation, setConversation] = useState<string>();
+  const [provider, setProvider] = useState<ChatProvider>("gemini");
+  const [providers, setProviders] = useState<ProviderOption[]>([]);
+  const [providerStatus, setProviderStatus] = useState<
+    "loading" | "ready" | "unavailable"
+  >("loading");
+  const [switchingProvider, setSwitchingProvider] = useState(false);
+  const sessionVersion = useRef(0);
   const [streaming, setStreaming] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
@@ -64,10 +79,43 @@ export default function Home() {
   }, []);
   async function refreshCart(auth = token) {
     if (!auth) return;
+    const version = sessionVersion.current;
     const next = await api<Cart>("/cart", auth);
-    setCart(next);
+    if (version === sessionVersion.current) setCart(next);
     return next;
   }
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    const controller = new AbortController();
+    setProviderStatus("loading");
+    api<{ default_provider: ChatProvider; providers: ProviderOption[] }>(
+      "/chat/providers",
+      token,
+      { signal: controller.signal },
+    )
+      .then((result) => {
+        if (!active) return;
+        const options = result.providers.filter(
+          (p) => p.id === "gemini" || p.id === "groq",
+        );
+        setProviders(options);
+        setProvider(
+          options.find((p) => p.id === result.default_provider && p.available)
+            ?.id ||
+            options.find((p) => p.available)?.id ||
+            result.default_provider,
+        );
+        setProviderStatus("ready");
+      })
+      .catch(() => {
+        if (active) setProviderStatus("unavailable");
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [token]);
   useEffect(() => {
     if (!token) return;
     let active = true;
@@ -123,6 +171,7 @@ export default function Home() {
     void refreshCart(auth).catch((e) => setError(e.message));
   }
   function signOut() {
+    sessionVersion.current += 1;
     abort.current?.abort();
     sessionStorage.removeItem("twiggy.session");
     setToken("");
@@ -131,6 +180,14 @@ export default function Home() {
     setMessages([]);
     setTraces([]);
     setConversation(undefined);
+    setProvider("gemini");
+    setProviders([]);
+    setProviderStatus("loading");
+    setSwitchingProvider(false);
+    setStreaming(false);
+    setBusy(false);
+    setDraft("");
+    setNotice("");
     setPreview(null);
     setOrder(null);
     setHistory([]);
@@ -174,7 +231,18 @@ export default function Home() {
     });
   }
   async function send(text = draft) {
-    if (!text.trim() || streaming || !token) return;
+    if (
+      !text.trim() ||
+      streaming ||
+      busy ||
+      switchingProvider ||
+      !token ||
+      providerStatus === "loading" ||
+      (providerStatus === "ready" &&
+        !providers.some((p) => p.id === provider && p.available))
+    )
+      return;
+    const version = sessionVersion.current;
     setError("");
     setDraft("");
     setStreaming(true);
@@ -197,6 +265,7 @@ export default function Home() {
         body: JSON.stringify({
           message: text.trim(),
           conversation_id: conversation,
+          provider,
         }),
         signal: controller.signal,
       });
@@ -210,6 +279,16 @@ export default function Home() {
       }
       if (!res.body) throw new Error("The backend returned no stream.");
       await consumeSSE(res.body, (event) => {
+        if (version !== sessionVersion.current) return;
+        if (
+          (event.type === "provider" || event.type === "done") &&
+          event.provider
+        )
+          setProvider(event.provider);
+        if (event.type === "provider") {
+          if (event.switched) setPreview(null);
+          if (event.message) setNotice(event.message);
+        }
         if (event.type === "token")
           setMessages((m) =>
             m.map((x) =>
@@ -254,20 +333,93 @@ export default function Home() {
           setPreview(null);
         }
         if (event.type === "order") setOrder(event.order as Order);
-        if (event.type === "error")
-          setError(event.message || "The assistant reported an error.");
-        if (event.type === "done") setConversation(event.conversation_id);
+        if (event.type === "error") {
+          const message = event.message || "The assistant reported an error.";
+          const failure =
+            event.code === "provider_rate_limit"
+              ? `${message} You can manually choose another configured provider below, or wait and try later. Nothing will be resent automatically; check your cart before sending a new message.`
+              : message;
+          setError(failure);
+          setMessages((m) =>
+            m.map((x) =>
+              x.id === assistantId
+                ? { ...x, text: x.text ? `${x.text}\n\n${failure}` : failure }
+                : x,
+            ),
+          );
+        }
+        if (
+          (event.type === "provider" || event.type === "done") &&
+          event.conversation_id
+        )
+          setConversation(event.conversation_id);
       });
+      if (version !== sessionVersion.current) return;
       await refreshCart();
     } catch (e) {
-      if ((e as Error).name !== "AbortError") setError((e as Error).message);
-      else
-        setNotice(
-          "Response stopped. Any completed server actions remain in effect.",
-        );
+      if (version !== sessionVersion.current) return;
+      const failure =
+        (e as Error).name === "AbortError"
+          ? "Response stopped. Any completed server actions remain in effect. Review your cart before continuing."
+          : (e as Error).message;
+      if ((e as Error).name !== "AbortError") setError(failure);
+      else setNotice(failure);
+      setMessages((m) =>
+        m.map((x) =>
+          x.id === assistantId
+            ? { ...x, text: x.text ? `${x.text}\n\n${failure}` : failure }
+            : x,
+        ),
+      );
     } finally {
-      setStreaming(false);
-      abort.current = null;
+      if (version === sessionVersion.current) {
+        setStreaming(false);
+        abort.current = null;
+      }
+    }
+  }
+  async function switchProvider(next: ChatProvider) {
+    if (
+      !token ||
+      streaming ||
+      busy ||
+      switchingProvider ||
+      next === provider ||
+      !providers.some((p) => p.id === next && p.available)
+    )
+      return;
+    if (!conversation) {
+      setProvider(next);
+      return;
+    }
+    const version = sessionVersion.current;
+    const controller = new AbortController();
+    abort.current = controller;
+    setSwitchingProvider(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api<ProviderResult>("/chat/provider", token, {
+        method: "POST",
+        body: JSON.stringify({ conversation_id: conversation, provider: next }),
+        signal: controller.signal,
+      });
+      if (version !== sessionVersion.current) return;
+      setProvider(result.provider);
+      setConversation(result.conversation_id);
+      setPreview(null);
+      setNotice(
+        result.message ||
+          "Provider updated. Your cart is kept; request a fresh checkout preview before confirming an order. No message was resent.",
+      );
+      await refreshCart();
+    } catch (e) {
+      if (version === sessionVersion.current) setError((e as Error).message);
+    } finally {
+      if (version === sessionVersion.current) {
+        setSwitchingProvider(false);
+        abort.current = null;
+      }
     }
   }
   async function previewOrder() {
@@ -299,7 +451,13 @@ export default function Home() {
       setNotice("Your order was placed. Track the demo delivery below.");
     });
   }
-  const locked = busy || streaming;
+  const locked = busy || streaming || switchingProvider;
+  const chatDisabled =
+    !token ||
+    locked ||
+    providerStatus === "loading" ||
+    (providerStatus === "ready" &&
+      !providers.some((p) => p.id === provider && p.available));
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -331,7 +489,7 @@ export default function Home() {
           {profile
             ? profile.email?.split("@")[0] || "My preferences"
             : "Sign in / Join"}
-          <span aria-hidden>↗</span>
+          <Icon name="signin" />
         </button>
       </header>
       <div className="demo-strip">
@@ -365,6 +523,45 @@ export default function Home() {
               {profile?.city || "Set your city"} <span aria-hidden>⌖</span>
             </span>
           </div>
+          {view === "operate" && (
+            <div className="provider-control" aria-busy={switchingProvider}>
+              <label htmlFor="chat-provider">AI provider</label>
+              <select
+                id="chat-provider"
+                value={provider}
+                disabled={!token || locked || providerStatus !== "ready"}
+                aria-describedby="provider-help"
+                onChange={(e) =>
+                  void switchProvider(e.target.value as ChatProvider)
+                }
+              >
+                {!providers.some((p) => p.id === provider) && (
+                  <option value={provider} disabled>
+                    {provider === "groq" ? "Groq" : "Gemini"}
+                  </option>
+                )}
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id} disabled={!p.available}>
+                    {p.name}
+                    {!p.available ? " · not configured" : ""}
+                  </option>
+                ))}
+              </select>
+              <span id="provider-help" role="status">
+                {!token
+                  ? "Sign in to choose."
+                  : switchingProvider
+                    ? "Switching provider…"
+                    : providerStatus === "loading"
+                      ? "Checking configuration…"
+                      : providerStatus === "unavailable"
+                        ? "Provider selector unavailable. Chat is still available."
+                        : !providers.some((p) => p.available)
+                          ? "No AI provider is configured on the server."
+                          : "Configured, not a quota guarantee. Switching never resends a message."}
+              </span>
+            </div>
+          )}
           {!token && hydrated && (
             <div className="signin-note">
               <div>
@@ -375,7 +572,7 @@ export default function Home() {
                 </p>
               </div>
               <button className="primary" onClick={() => setAccount(true)}>
-                Set your table ↗
+                Set your table
               </button>
             </div>
           )}
@@ -404,9 +601,7 @@ export default function Home() {
               >
                 {messages.length === 0 ? (
                   <div className="welcome">
-                    <span className="welcome-symbol" aria-hidden>
-                      ✳
-                    </span>
+                    <Icon name="dish" className="welcome-symbol" />
                     <p className="eyebrow">A SMALL QUESTION. A GOOD MEAL.</p>
                     <h2>
                       What are you
@@ -422,12 +617,12 @@ export default function Home() {
                       {starterPrompts.map((p, i) => (
                         <button
                           key={p}
-                          disabled={!token || streaming}
+                          disabled={chatDisabled}
                           onClick={() => void send(p)}
                         >
                           <span className="prompt-number">0{i + 1}</span>
                           {p}
-                          <span>↗</span>
+                          <Icon name="chevron" />
                         </button>
                       ))}
                     </div>
@@ -440,7 +635,7 @@ export default function Home() {
                     <article key={m.id} className={`message ${m.role}`}>
                       <div className="message-label">
                         {m.role === "user" ? "YOU" : "GENIE"}
-                        {m.role === "assistant" && <span>✦</span>}
+                        {m.role === "assistant" && <Icon name="dish" />}
                       </div>
                       <div className="message-body">
                         {m.text ||
@@ -506,7 +701,7 @@ export default function Home() {
                   }
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  disabled={!token || streaming}
+                  disabled={chatDisabled}
                   rows={2}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
@@ -528,10 +723,10 @@ export default function Home() {
                   ) : (
                     <button
                       className="primary"
-                      disabled={!token || !draft.trim() || busy}
+                      disabled={chatDisabled || !draft.trim()}
                       type="submit"
                     >
-                      Send <span aria-hidden>↑</span>
+                      Send <Icon name="send" />
                     </button>
                   )}
                 </div>
@@ -565,7 +760,7 @@ export default function Home() {
               )}
               {!history.length && !historyError && (
                 <div className="empty-state">
-                  <span>↗</span>
+                  <Icon name="history" />
                   <h3>No orders to show yet.</h3>
                   <p>
                     {token
@@ -592,7 +787,7 @@ export default function Home() {
                   </div>
                   <span className="pill">{o.status.replaceAll("_", " ")}</span>
                   <b>{money(o.total)}</b>
-                  <span>↗</span>
+                  <Icon name="chevron" />
                 </button>
               ))}
             </div>
@@ -618,7 +813,7 @@ export default function Home() {
                 : "Your preferences"}
             </span>
             <button onClick={() => setAccount(true)}>
-              {profile ? "Edit ↗" : "Set up ↗"}
+              {profile ? "Edit" : "Set up"}
             </button>
             {profile && (
               <small>
@@ -631,8 +826,22 @@ export default function Home() {
           </div>
           {!cart?.items.length ? (
             <div className="cart-empty">
-              <span aria-hidden>◡</span>
-              <h3>A good meal starts here.</h3>
+              <svg
+                className="empty-cart-icon"
+                viewBox="0 0 48 48"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M7 9h5l5 23h22l5-17H14" />
+                <circle cx="20" cy="39" r="2" />
+                <circle cx="36" cy="39" r="2" />
+              </svg>
+              <h3>Your cart is empty.</h3>
               <p>
                 Ask Genie for ideas or explore the menu. Your picks will land
                 here.
@@ -641,7 +850,7 @@ export default function Home() {
                 className="text-button"
                 onClick={() => setView("explore")}
               >
-                Explore restaurants ↗
+                Explore restaurants
               </button>
             </div>
           ) : (
@@ -716,7 +925,7 @@ export default function Home() {
               }
               onClick={() => void previewOrder()}
             >
-              Review order <span>↗</span>
+              Review order <Icon name="review" />
             </button>
             {!!cart?.items.length && (
               <button

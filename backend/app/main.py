@@ -1,10 +1,12 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from sqlalchemy import text
 
 from app.core.database import engine
+from app.core.rate_limit import DemoRateLimitMiddleware
 from app.api.chat import router as chat_router
 from app.api.routes import router as commerce_router
 from app.simulator.orders import run_simulator, stop_simulator
@@ -23,6 +25,10 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+
+app.add_middleware(DemoRateLimitMiddleware,
+    chat_rpm=int(os.getenv('DEMO_CHAT_RPM', '20')),
+    auth_rpm=int(os.getenv('DEMO_AUTH_RPM', '60')))
 
 app.include_router(commerce_router)
 app.include_router(chat_router)

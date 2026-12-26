@@ -12,10 +12,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from app.api.deps import bearer_scheme, get_current_user
 from app.api.auth import profile
-from app.schemas.web import ChatRequest
+from app.schemas.web import ChatRequest, ProviderSwitchRequest
 from agent.main import (MCP_URL, MultiServerMCPClient, build_agent, handle_order_approval,
                         is_explicit_yes, is_explicit_no, reset_pending_order,
-                        output_text, parse_payload, checked_payload)
+                        output_text, parse_payload, checked_payload,
+                        canonical_provider, configured_providers, format_order_preview,
+                        RestaurantCartConflict, CartReplacementConsentRequired)
 
 router = APIRouter(prefix='/api')
 MAX_SESSIONS = 256
@@ -26,6 +28,7 @@ TTL_SECONDS = 3600
 @dataclass
 class Conversation:
     user_id: str
+    provider: str = field(default_factory=canonical_provider)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     history: list = field(default_factory=list)
     order_state: dict = field(default_factory=lambda: dict(confirmation_id=None,
@@ -76,14 +79,65 @@ def event(kind, **payload):
     return 'data: ' + json.dumps({'type': kind, **payload}, ensure_ascii=False, default=str) + '\n\n'
 
 
+def provider_rate_limited(exc):
+    # Inspect exception metadata, never send provider exception strings to clients.
+    for _ in range(4):
+        name = type(exc).__name__.lower()
+        if any(word in name for word in ('ratelimit', 'quota', 'resourceexhausted')):
+            return True
+        if getattr(exc, 'status_code', None) == 429 or getattr(exc, 'code', None) == 429:
+            return True
+        exc = exc.__cause__ or exc.__context__
+        if exc is None:
+            break
+    return False
+
+
 def safe_error(exc):
     # Do not send exception strings: HTTP/client errors can embed auth headers.
     name = type(exc).__name__.lower()
-    if 'ratelimit' in name or 'quota' in name:
-        return 'The model provider quota or rate limit was reached. Please retry later.'
+    if provider_rate_limited(exc):
+        return 'This provider is rate-limited. Switch providers to continue, or retry later. Check your cart before repeating a request; nothing was automatically retried with another provider.'
     if 'authentication' in name:
         return 'The model provider credentials are missing or invalid. Check server configuration.'
     return f'Agent request failed ({type(exc).__name__}). Check MCP/model availability and server configuration; no success is assumed.'
+
+
+def select_provider(session, provider):
+    if not configured_providers()[provider]:
+        raise HTTPException(503, f'{provider.title()} is not configured on this server')
+    switched = session.provider != provider
+    if switched:
+        reset_pending_order(session.order_state)
+        session.provider = provider
+        session.history = (session.history + [{'role':'assistant', 'content':
+            'Provider changed. Previous approval is invalid. No request was replayed. Read the current cart and create a fresh preview if checkout is requested.'}])[-6:]
+    return switched
+
+
+def remember_interrupted_turn(session, message):
+    session.history = (session.history + [{'role':'user', 'content':message},
+        {'role':'assistant', 'content':'This turn was interrupted. Its outcome is uncertain; some tool actions may already have completed. Do not repeat the request automatically. Read the current cart/order state and clarify intent before further mutations.'}])[-6:]
+
+
+@router.get('/chat/providers')
+def chat_providers(user=Depends(get_current_user)):
+    return {'default_provider': canonical_provider(), 'providers': [
+        {'id': key, 'name': key.title(), 'available': available}
+        for key, available in configured_providers().items()]}
+
+
+@router.post('/chat/provider')
+async def switch_provider(request: ProviderSwitchRequest, user=Depends(get_current_user)):
+    _, session = get_conversation(user.id, request.conversation_id)
+    if session.active:
+        raise HTTPException(409, 'Wait for the current turn to finish before switching providers')
+    switched = select_provider(session, request.provider)
+    session.touched = time.monotonic()
+    return {'conversation_id': request.conversation_id, 'provider':session.provider,
+        'switched': switched, 'message': ('Provider switched. Your cart is unchanged. No request was replayed. '
+        'Review the cart and request checkout for a fresh preview before approving an order.'
+        if switched else 'Provider unchanged.')}
 
 
 @router.post('/chat')
@@ -93,6 +147,7 @@ async def chat(request: ChatRequest, http_request: Request,
     # Reject overlap instead of queueing unbounded work. Different users remain independent.
     if session.active:
         raise HTTPException(409, 'A turn is already running for this conversation')
+    switched = select_provider(session, request.provider or session.provider)
     session.active = True
     current_profile = json.dumps(profile(user), sort_keys=True)
     if session.profile_signature and session.profile_signature != current_profile:
@@ -102,6 +157,7 @@ async def chat(request: ChatRequest, http_request: Request,
     async def generate():
         response_text = ''
         try:
+            yield event('provider', provider=session.provider, switched=switched, conversation_id=conversation_id)
             async with session.lock:
                 async with asyncio.timeout(120):
                     tools = await load_tools(credentials.credentials)
@@ -132,12 +188,14 @@ async def chat(request: ChatRequest, http_request: Request,
                         # Any non-approval message can edit the cart/address; old preview cannot authorize it.
                         if session.order_state['awaiting_confirmation']:
                             reset_pending_order(session.order_state)
-                        agent = build_agent(tools, session.order_state)
+                        agent = build_agent(tools, session.order_state, provider=session.provider)
                         messages = session.history[-6:] + [{'role':'user', 'content':request.message}]
                         stream = agent.astream_events({'messages': messages}, version='v2', config={'recursion_limit':24})
                         try:
                             async for item in stream:
                                 if await http_request.is_disconnected():
+                                    reset_pending_order(session.order_state)
+                                    remember_interrupted_turn(session, request.message)
                                     return
                                 kind, name, data = item['event'], item.get('name',''), item.get('data',{})
                                 if kind == 'on_chat_model_stream':
@@ -159,7 +217,7 @@ async def chat(request: ChatRequest, http_request: Request,
                                         yield event('cart', cart=cart)
                                     if name == 'preview_order' and session.order_state['awaiting_confirmation']:
                                         # End execution at the preview. Never resume the model to act on it.
-                                        text = '\nOrder preview:\n' + output_text(payload) + "\nSay yes to place this order, or tell me what to change."
+                                        text = '\n' + format_order_preview(payload)
                                         response_text += text
                                         yield event('token', text=text)
                                         break
@@ -168,18 +226,39 @@ async def chat(request: ChatRequest, http_request: Request,
                     cart = checked_payload(await tool_map['view_cart'].ainvoke({}))
                     session.cart_signature = json.dumps(cart, sort_keys=True, default=str)
                     yield event('cart', cart=cart)
+                    if not response_text.strip():
+                        response_text = (f"I couldn’t complete a clear reply. Your current cart total is ₹{cart['total']:,}. "
+                            'Please review the cart before continuing; completed actions may already be reflected there. '
+                            'Tell me what you would like to do next.')
+                        yield event('token', text=response_text)
                     session.history = (session.history + [{'role':'user','content':request.message},
                         {'role':'assistant','content':response_text[-12000:]}])[-6:]
+        except (RestaurantCartConflict, CartReplacementConsentRequired) as exc:
+            reset_pending_order(session.order_state)
+            response_text = str(exc)  # Fixed class-owned copy, never the raw MCP error.
+            try:
+                cart = checked_payload(await tool_map['view_cart'].ainvoke({}))
+                session.cart_signature = json.dumps(cart, sort_keys=True, default=str)
+                response_text += f"\nCurrent cart total: ₹{cart['total']:,}."
+                yield event('cart', cart=cart)
+            except Exception:
+                response_text += '\nPlease refresh the cart to check its current contents.'
+            session.history = (session.history + [{'role':'user','content':request.message},
+                {'role':'assistant','content':response_text}])[-6:]
+            yield event('token', text=response_text)
         except asyncio.CancelledError:
             reset_pending_order(session.order_state)
+            remember_interrupted_turn(session, request.message)
             raise
         except Exception as exc:
             reset_pending_order(session.order_state)
-            yield event('error', message=safe_error(exc))
+            remember_interrupted_turn(session, request.message)
+            yield event('error', message=safe_error(exc), provider=session.provider,
+                code='provider_rate_limit' if provider_rate_limited(exc) else 'agent_error')
         finally:
             session.active = False
             session.touched = time.monotonic()
-        yield event('done', conversation_id=conversation_id)
+        yield event('done', conversation_id=conversation_id, provider=session.provider)
 
     return StreamingResponse(generate(), media_type='text/event-stream', headers={
         'Cache-Control':'no-cache, no-store', 'X-Accel-Buffering':'no'})

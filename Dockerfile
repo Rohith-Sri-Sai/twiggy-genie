@@ -8,7 +8,8 @@ COPY agent /app/agent
 COPY mcp_server /app/mcp_server
 COPY data /app/data
 COPY alembic.ini /app/alembic.ini
+COPY scripts/start_service.sh /app/scripts/start_service.sh
 RUN useradd --create-home twiggy
 USER twiggy
 EXPOSE 8000 8001
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+CMD ["sh", "/app/scripts/start_service.sh"]

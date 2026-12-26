@@ -1,6 +1,14 @@
 "use client";
 import { FormEvent, useEffect, useState } from "react";
-import { api, Menu, Profile, Restaurant, money, isDishEligible } from "../lib/api";
+import {
+  api,
+  Menu,
+  Profile,
+  Restaurant,
+  money,
+  isDishEligible,
+} from "../lib/api";
+import { Icon } from "./icon";
 export function Explore({
   token,
   profile,
@@ -126,7 +134,7 @@ export function Explore({
             disabled={!token || loading}
             type="submit"
           >
-            {loading ? "Finding…" : "Find food ↗"}
+            {loading ? "Finding…" : "Find food"}
           </button>
         </div>
       </form>
@@ -167,7 +175,9 @@ export function Explore({
                         className={`diet-dot ${d.veg_type === "nonveg" ? "nonveg" : ""}`}
                       />
                       {d.veg_type} {d.jain_friendly ? "· Jain-friendly" : ""}
-                      {d.spice_level != null ? ` · Spice ${d.spice_level}/5` : ""}
+                      {d.spice_level != null
+                        ? ` · Spice ${d.spice_level}/5`
+                        : ""}
                     </div>
                     <h3>{d.name}</h3>
                     <p>
@@ -250,7 +260,7 @@ export function Explore({
                       ? ` · from ${money(r.minimum_eligible_price)}`
                       : ""}
                   </span>
-                  <b aria-hidden>↗</b>
+                  <Icon name="chevron" />
                 </div>
               </button>
             ))}

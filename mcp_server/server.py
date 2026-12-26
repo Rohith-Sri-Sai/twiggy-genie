@@ -3,6 +3,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from mcp.server.fastmcp import FastMCP
+from starlette.responses import JSONResponse
 
 from app.core.database import SessionLocal
 from app.models import User, Restaurant, Dish
@@ -40,6 +41,10 @@ mcp = FastMCP(
 # ============================================================
 # AUTHENTICATION
 # ============================================================
+
+@mcp.custom_route('/health', methods=['GET'])
+async def health(request):
+    return JSONResponse({'status': 'healthy'})
 
 def get_authenticated_user(db) -> User:
     token = current_user_token.get()
@@ -406,6 +411,10 @@ class BearerAuthMiddleware:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        if scope.get('path') == '/health' and scope.get('method') == 'GET':
             await self.app(scope, receive, send)
             return
 

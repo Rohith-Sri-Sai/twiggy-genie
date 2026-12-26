@@ -7,12 +7,15 @@ venv/
 # Environment variables
 .env
 .env.*
-!.env.example
+.env.example
 
 # Testing
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Generated evaluation reports 
+/evaluations/results/
 
 # Frontend
 node_modules/

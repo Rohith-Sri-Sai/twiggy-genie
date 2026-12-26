@@ -251,6 +251,13 @@ h3 {
   color: var(--muted);
   margin-top: 4px;
 }
+.ui-icon {
+  width: 18px;
+  height: 18px;
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
 .primary {
   background: var(--accent);
   color: white;
@@ -290,7 +297,8 @@ h3 {
 }
 .welcome-symbol {
   color: var(--accent);
-  font-size: 43px;
+  width: 44px;
+  height: 44px;
   display: block;
   line-height: 1;
   margin-bottom: 18px;
@@ -331,7 +339,7 @@ h3 {
 .prompt-list button:last-child {
   border-bottom: 1px solid var(--line);
 }
-.prompt-list button > span:last-child {
+.prompt-list button > .ui-icon {
   margin-left: auto;
   color: var(--accent);
   font-size: 16px;
@@ -446,6 +454,31 @@ pre {
   padding: 7px 14px;
   min-height: 36px;
 }
+.provider-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 20px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.provider-control select {
+  width: auto;
+  min-height: 44px;
+  padding: 7px 10px;
+}
+.provider-control select:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.provider-control > span {
+  flex: 1 1 220px;
+  font-size: 10px;
+}
 .cart-panel {
   border-left: 1px solid var(--line);
   padding: 36px 0 24px 30px;
@@ -499,14 +532,12 @@ pre {
   padding: 49px 14px 40px;
   text-align: center;
 }
-.cart-empty > span {
-  font:
-    60px Georgia,
-    serif;
-  line-height: 1;
+.empty-cart-icon {
+  width: 48px;
+  height: 48px;
   color: #9da386;
   display: block;
-  margin-bottom: 18px;
+  margin: 0 auto 18px;
 }
 .cart-empty h3 {
   font:
@@ -614,9 +645,10 @@ textarea:focus {
   color: var(--muted);
   margin-bottom: 8px;
 }
-.message-label span {
+.message-label .ui-icon {
   color: var(--accent);
-  font-size: 13px;
+  width: 15px;
+  height: 15px;
 }
 .message-body {
   font-size: 13px;

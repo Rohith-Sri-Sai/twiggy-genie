@@ -1,7 +1,8 @@
+import argparse
 import json
 from pathlib import Path
 
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 
 from app.core.database import SessionLocal
 from app.models import Restaurant, Dish
@@ -16,15 +17,16 @@ def load_json(filename):
         return json.load(file)
 
 
-def seed_database():
+def seed_database(replace_existing=True):
     restaurants_data = load_json("restaurants.json")
     dishes_data = load_json("dishes.json")
 
     with SessionLocal() as session:
         try:
-            # Clear previous seed data, if any.
-            session.execute(delete(Dish))
-            session.execute(delete(Restaurant))
+            # Only the explicit legacy/manual seeder may replace catalogue data.
+            if replace_existing:
+                session.execute(delete(Dish))
+                session.execute(delete(Restaurant))
 
             restaurants = [
                 Restaurant(**restaurant)
@@ -49,5 +51,22 @@ def seed_database():
             raise
 
 
+def seed_if_empty():
+    """Safe startup path: never delete an existing catalogue or its order links."""
+    with SessionLocal() as session:
+        restaurants = session.scalar(select(func.count()).select_from(Restaurant))
+        dishes = session.scalar(select(func.count()).select_from(Dish))
+    if restaurants and dishes:
+        print(f'Existing catalogue preserved: {restaurants} restaurants / {dishes} dishes')
+        return False
+    if restaurants or dishes:
+        raise RuntimeError('Partially populated catalogue; startup will not delete or overwrite it')
+    seed_database(replace_existing=False)
+    return True
+
+
 if __name__ == "__main__":
-    seed_database()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--if-empty', action='store_true', help='Never replace an existing catalogue')
+    args = parser.parse_args()
+    seed_if_empty() if args.if_empty else seed_database()

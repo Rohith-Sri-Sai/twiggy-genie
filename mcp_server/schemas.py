@@ -6,7 +6,7 @@ from typing_extensions import NotRequired, TypedDict
 
 class ProfileResult(TypedDict):
     email: str | None
-    address: str
+    address: str | None
     diet: Literal['veg', 'jain', 'eggetarian', 'nonveg']
     allergens: list[str]
     city: str
