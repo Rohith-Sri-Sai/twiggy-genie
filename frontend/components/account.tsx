@@ -198,8 +198,8 @@ export function AccountForm({
             : profile
               ? "Save preferences"
               : mode === "login"
-                ? "Sign in ↗"
-                : "Create account ↗"}
+                ? "Sign in"
+                : "Create account"}
         </button>
       </form>
       {profile && (

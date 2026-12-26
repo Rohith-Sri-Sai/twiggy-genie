@@ -13,6 +13,7 @@ import {
 import { ChatProvider, consumeSSE } from "../lib/stream";
 import { AccountForm } from "../components/account";
 import { Explore } from "../components/explore";
+import { Icon } from "../components/icon";
 
 type Message = { id: string; role: "user" | "assistant"; text: string };
 type ProviderOption = { id: ChatProvider; name: string; available: boolean };
@@ -488,7 +489,7 @@ export default function Home() {
           {profile
             ? profile.email?.split("@")[0] || "My preferences"
             : "Sign in / Join"}
-          <span aria-hidden>↗</span>
+          <Icon name="signin" />
         </button>
       </header>
       <div className="demo-strip">
@@ -571,7 +572,7 @@ export default function Home() {
                 </p>
               </div>
               <button className="primary" onClick={() => setAccount(true)}>
-                Set your table ↗
+                Set your table
               </button>
             </div>
           )}
@@ -600,9 +601,7 @@ export default function Home() {
               >
                 {messages.length === 0 ? (
                   <div className="welcome">
-                    <span className="welcome-symbol" aria-hidden>
-                      ✳
-                    </span>
+                    <Icon name="dish" className="welcome-symbol" />
                     <p className="eyebrow">A SMALL QUESTION. A GOOD MEAL.</p>
                     <h2>
                       What are you
@@ -623,7 +622,7 @@ export default function Home() {
                         >
                           <span className="prompt-number">0{i + 1}</span>
                           {p}
-                          <span>↗</span>
+                          <Icon name="chevron" />
                         </button>
                       ))}
                     </div>
@@ -636,7 +635,7 @@ export default function Home() {
                     <article key={m.id} className={`message ${m.role}`}>
                       <div className="message-label">
                         {m.role === "user" ? "YOU" : "GENIE"}
-                        {m.role === "assistant" && <span>✦</span>}
+                        {m.role === "assistant" && <Icon name="dish" />}
                       </div>
                       <div className="message-body">
                         {m.text ||
@@ -727,7 +726,7 @@ export default function Home() {
                       disabled={chatDisabled || !draft.trim()}
                       type="submit"
                     >
-                      Send <span aria-hidden>↑</span>
+                      Send <Icon name="send" />
                     </button>
                   )}
                 </div>
@@ -761,7 +760,7 @@ export default function Home() {
               )}
               {!history.length && !historyError && (
                 <div className="empty-state">
-                  <span>↗</span>
+                  <Icon name="history" />
                   <h3>No orders to show yet.</h3>
                   <p>
                     {token
@@ -788,7 +787,7 @@ export default function Home() {
                   </div>
                   <span className="pill">{o.status.replaceAll("_", " ")}</span>
                   <b>{money(o.total)}</b>
-                  <span>↗</span>
+                  <Icon name="chevron" />
                 </button>
               ))}
             </div>
@@ -814,7 +813,7 @@ export default function Home() {
                 : "Your preferences"}
             </span>
             <button onClick={() => setAccount(true)}>
-              {profile ? "Edit ↗" : "Set up ↗"}
+              {profile ? "Edit" : "Set up"}
             </button>
             {profile && (
               <small>
@@ -851,7 +850,7 @@ export default function Home() {
                 className="text-button"
                 onClick={() => setView("explore")}
               >
-                Explore restaurants ↗
+                Explore restaurants
               </button>
             </div>
           ) : (
@@ -926,7 +925,7 @@ export default function Home() {
               }
               onClick={() => void previewOrder()}
             >
-              Review order <span>↗</span>
+              Review order <Icon name="review" />
             </button>
             {!!cart?.items.length && (
               <button
