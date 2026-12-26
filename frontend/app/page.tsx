@@ -522,6 +522,45 @@ export default function Home() {
               {profile?.city || "Set your city"} <span aria-hidden>⌖</span>
             </span>
           </div>
+          {view === "operate" && (
+            <div className="provider-control" aria-busy={switchingProvider}>
+              <label htmlFor="chat-provider">AI provider</label>
+              <select
+                id="chat-provider"
+                value={provider}
+                disabled={!token || locked || providerStatus !== "ready"}
+                aria-describedby="provider-help"
+                onChange={(e) =>
+                  void switchProvider(e.target.value as ChatProvider)
+                }
+              >
+                {!providers.some((p) => p.id === provider) && (
+                  <option value={provider} disabled>
+                    {provider === "groq" ? "Groq" : "Gemini"}
+                  </option>
+                )}
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id} disabled={!p.available}>
+                    {p.name}
+                    {!p.available ? " · not configured" : ""}
+                  </option>
+                ))}
+              </select>
+              <span id="provider-help" role="status">
+                {!token
+                  ? "Sign in to choose."
+                  : switchingProvider
+                    ? "Switching provider…"
+                    : providerStatus === "loading"
+                      ? "Checking configuration…"
+                      : providerStatus === "unavailable"
+                        ? "Provider selector unavailable. Chat is still available."
+                        : !providers.some((p) => p.available)
+                          ? "No AI provider is configured on the server."
+                          : "Configured, not a quota guarantee. Switching never resends a message."}
+              </span>
+            </div>
+          )}
           {!token && hydrated && (
             <div className="signin-note">
               <div>
@@ -693,43 +732,6 @@ export default function Home() {
                   )}
                 </div>
               </form>
-              <div className="provider-control" aria-busy={switchingProvider}>
-                <label htmlFor="chat-provider">AI provider</label>
-                <select
-                  id="chat-provider"
-                  value={provider}
-                  disabled={!token || locked || providerStatus !== "ready"}
-                  aria-describedby="provider-help"
-                  onChange={(e) =>
-                    void switchProvider(e.target.value as ChatProvider)
-                  }
-                >
-                  {!providers.some((p) => p.id === provider) && (
-                    <option value={provider} disabled>
-                      {provider === "groq" ? "Groq" : "Gemini"}
-                    </option>
-                  )}
-                  {providers.map((p) => (
-                    <option key={p.id} value={p.id} disabled={!p.available}>
-                      {p.name}
-                      {!p.available ? " · not configured" : ""}
-                    </option>
-                  ))}
-                </select>
-                <span id="provider-help" role="status">
-                  {!token
-                    ? "Sign in to choose."
-                    : switchingProvider
-                      ? "Switching provider…"
-                      : providerStatus === "loading"
-                        ? "Checking configuration…"
-                        : providerStatus === "unavailable"
-                          ? "Provider selector unavailable. Chat is still available."
-                          : !providers.some((p) => p.available)
-                            ? "No AI provider is configured on the server."
-                            : "Configured, not a quota guarantee. Switching never resends a message."}
-                </span>
-              </div>
             </>
           )}
           {view === "explore" && (
@@ -825,8 +827,22 @@ export default function Home() {
           </div>
           {!cart?.items.length ? (
             <div className="cart-empty">
-              <span aria-hidden>◡</span>
-              <h3>A good meal starts here.</h3>
+              <svg
+                className="empty-cart-icon"
+                viewBox="0 0 48 48"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M7 9h5l5 23h22l5-17H14" />
+                <circle cx="20" cy="39" r="2" />
+                <circle cx="36" cy="39" r="2" />
+              </svg>
+              <h3>Your cart is empty.</h3>
               <p>
                 Ask Genie for ideas or explore the menu. Your picks will land
                 here.

@@ -451,7 +451,10 @@ pre {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-  margin: 10px 2px 0;
+  margin: 0 0 20px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
   font-size: 11px;
   color: var(--muted);
 }
@@ -521,14 +524,12 @@ pre {
   padding: 49px 14px 40px;
   text-align: center;
 }
-.cart-empty > span {
-  font:
-    60px Georgia,
-    serif;
-  line-height: 1;
+.empty-cart-icon {
+  width: 48px;
+  height: 48px;
   color: #9da386;
   display: block;
-  margin-bottom: 18px;
+  margin: 0 auto 18px;
 }
 .cart-empty h3 {
   font:
