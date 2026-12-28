@@ -7,7 +7,6 @@ venv/
 # Environment variables
 .env
 .env.*
-.env.example
 
 # Testing
 .pytest_cache/
@@ -30,5 +29,5 @@ dist/
 .DS_Store
 Thumbs.db
 
-ARCHITECTURE.md 
+
 DEPLOYMENT.md

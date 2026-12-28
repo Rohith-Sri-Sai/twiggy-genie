@@ -1,37 +1,110 @@
 # Twiggy Genie
 
-A food-commerce backend, authenticated Streamable HTTP MCP server, and Next.js ordering workspace using the same commerce tools. Built on the supplied 120 restaurants / 3,000 dishes in six cities; no synthetic replacement catalogue.
+A food-ordering app with chat, restaurant browsing, a cart, and explicit checkout confirmation. It uses the supplied catalogue of 120 restaurants and 3,000 dishes across six cities.
 
-**Status:** locally implemented and exercised with Gemini, authenticated MCP, browser flows and Linux containers. The latest complete local 25-intent run scored 23/25; the subsequent security/deployment changes have targeted verification, not a new full benchmark. No public deployment has been completed. Historical baselines remain preserved. Dashboard deployment instructions: `DEPLOYMENT.md`.
+Demo: https://twiggy-genie-zeta-six.vercel.app/
 
-## Local setup (Windows PowerShell)
+## Architecture
 
-Run from the repository root. Python 3.13, Node/npm, Docker Desktop and a Google API key are needed for the default Gemini provider. Groq remains an explicit alternative via `LLM_PROVIDER=groq`. Do not overwrite an existing `.env` or delete its database volume.
+```text
+Next.js / React / TypeScript frontend
+                  |
+          Next.js /api proxy
+                  |
+           FastAPI backend
+            /            \
+   Commerce APIs      Chat service
+        |                  |
+        |          LangChain create_agent
+        |          (LangGraph runtime)
+        |                  |
+        |          Gemini or Groq-hosted model
+        |                  |
+        |          Guarded MCP tool calls
+        |                  |
+        |       Authenticated remote MCP server
+        |                  |
+        +--------+---------+
+                 |
+       Shared commerce services
+                 |
+      PostgreSQL via SQLAlchemy
+```
+
+The frontend supports direct controls and conversational ordering. FastAPI handles accounts, profiles, commerce routes, and streamed chat responses. The agent uses LangChain's `create_agent`, which runs on LangGraph. This project does not define a custom LangGraph graph or use persistent graph checkpoints.
+
+The agent connects to the MCP server over Streamable HTTP using the user's bearer token. Tools expose restaurant search, menus, cart changes, order previews, tracking, and cancellation. Normal API routes and MCP tools use the same commerce services, so both paths enforce the same dietary, ownership, availability, and cart rules.
+
+After a successful cart mutation, the agent wrapper reads the cart back before reporting success. Order placement follows a separate path: the Genie agent does not expose `place_order` to the LLM. A Python approval handler calls it after explicit user confirmation. The backend validates an expiring confirmation tied to the previewed order and rejects reuse. Orders above INR 2,000 require a second approval. External MCP clients do not automatically inherit Genie's human-approval wrapper.
+
+Profiles, sessions, carts, and orders persist in PostgreSQL. Chat history and pending conversational state stay in process memory. The frontend runs on Vercel, the backend and MCP service on Render, and PostgreSQL on Neon.
+
+### Stack
+
+| Area | Tools |
+| --- | --- |
+| Frontend | Next.js, React, TypeScript, CSS |
+| API | FastAPI, Uvicorn, Pydantic |
+| Agent | LangChain, underlying LangGraph runtime, Google/Groq integrations |
+| Remote tools | MCP Python SDK, LangChain MCP adapters |
+| Database | PostgreSQL, SQLAlchemy, Psycopg, Alembic |
+| Authentication | Argon2 password hashes, expiring bearer sessions with hashed tokens |
+| Deployment | Docker, Vercel, Render, Neon |
+
+## Local setup
+
+These commands use Windows PowerShell from the repository root. Install Python 3.13, a Node.js version compatible with the frontend dependencies, npm, and Docker Desktop. Chat needs a Gemini or Groq API key with available quota.
+
+### 1. Install dependencies and configure the environment
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
-# On a fresh checkout only:
+
+# Fresh checkout only; do not overwrite an existing .env.
 Copy-Item .env.example .env
-# Edit .env: set database credentials and GOOGLE_API_KEY (never commit secrets).
+```
+
+Edit `.env`: choose a local database password and add the API key for your selected provider. Never commit `.env` or put provider keys in frontend code.
+
+### 2. Start and initialize PostgreSQL
+
+```powershell
 docker compose up -d db
+docker compose ps
+```
+
+Wait until the database is healthy, then run:
+
+```powershell
 $env:PYTHONPATH = 'backend'
 .\.venv\Scripts\python.exe -m alembic upgrade head
-# Safe initializer: preserve an already populated catalogue.
 .\.venv\Scripts\python.exe backend/scripts/seed_data.py --if-empty
 ```
 
-Keep the existing database if already seeded. The current migration head is `b73ea09c2140`. Launch each server in a separate root PowerShell terminal:
+The initializer preserves a populated catalogue. Do not delete the database volume or reseed an existing installation to restart the app.
+
+### 3. Start the Python services
+
+Open two PowerShell terminals at the repository root.
+
+Backend:
 
 ```powershell
 $env:PYTHONPATH = 'backend'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
+MCP server:
+
 ```powershell
 $env:PYTHONPATH = 'backend'
 .\.venv\Scripts\python.exe -m uvicorn mcp_server.server:app --host 127.0.0.1 --port 8001
 ```
+
+### 4. Start the frontend
+
+In a third terminal:
 
 ```powershell
 Set-Location frontend
@@ -40,68 +113,77 @@ npm run build
 npm start -- --port 3000
 ```
 
-Open `http://127.0.0.1:3000`, create an account and set address, city, diet, allergens and default budget. HTTP docs: `http://127.0.0.1:8000/docs`. Browser requests use the Next `/api` proxy; no public API key is shipped to the client. To use another backend, set server-only `BACKEND_URL` when building Next.
+- App: http://127.0.0.1:3000
+- API docs: http://127.0.0.1:8000/docs
+- MCP endpoint: http://127.0.0.1:8001/mcp
 
-## Working flows
+The frontend proxies `/api` to the local backend by default. For a different backend, set the server-only `BACKEND_URL` in the frontend environment before building. The root Python `.env` is not the frontend's environment file.
 
-- Signup/login with Argon2 hashes and expiring hashed bearer sessions; profile editing and per-user carts/orders.
-- Restaurant search: cuisine, eligible vegetarian/Jain food, explicit pure-veg, price, rating and approximate city-centre ETA.
-- Streaming Gemini/Groq chat with visible tool calls, backend cart readbacks and multi-turn edits.
-- Per-conversation manual provider selection; configured providers only, server-side keys, no cross-provider replay after failures. Switching clears pending approval but preserves the persisted cart; request checkout again for a fresh preview.
-- Readable order summaries instead of transport JSON. Cart-only edits do not automatically start checkout.
-- Menu eligibility, add/set/remove/clear cart, preview, explicit confirmation, high-value extra approval, order history and live demo tracking.
-- Backend diet/allergen/availability/quantity guardrails, expiring snapshot-bound confirmations, serialized checkout and consumed-confirmation replay rejection.
+## Environment variables
 
-To enable both providers, configure `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) and `GROQ_API_KEY` on the **backend**, not the frontend or MCP service. `LLM_PROVIDER` supplies the initial default; `GEMINI_MODEL` and `GROQ_MODEL` select server-owned models. A configured key does not guarantee available quota. If rate-limited, manually switch and inspect the cart before repeating a mutation.
+`.env.example` provides the template for the Python services and local PostgreSQL container.
 
-The default budget is a soft preference, not permission to silently alter an order. Above INR 2,000, a separate second approval is required. ETAs are approximate; the 15-second simulator is accelerated and not real courier timing. No payments are collected.
+| Variable | Purpose |
+| --- | --- |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Local database credentials. Set the password before starting PostgreSQL. |
+| `POSTGRES_HOST`, `POSTGRES_PORT` | Database address; the template uses `localhost:5432`. |
+| `DATABASE_URL` | Optional complete hosted connection string; overrides separate database variables. |
+| `LLM_PROVIDER` | `google` for Gemini or `groq` for the Groq integration. The template selects `google`. |
+| `GOOGLE_API_KEY` | Gemini credential; the agent also accepts `GEMINI_API_KEY`. |
+| `GROQ_API_KEY` | Groq credential. |
+| `GEMINI_MODEL`, `GROQ_MODEL` | Model IDs. The template supplies defaults; account access and quota are required. |
+| `MCP_SERVER_URL` | Tool endpoint, locally `http://127.0.0.1:8001/mcp`. |
+| `ORDER_SIMULATOR_STEP_SECONDS` | Simulated tracking interval, default 15 seconds. |
+| `MCP_ALLOWED_HOSTS`, `MCP_ALLOWED_ORIGINS` | Explicit MCP allowlists for hosted deployment. |
+| `DEMO_CHAT_RPM`, `DEMO_AUTH_RPM` | In-process demo request limits. |
 
-## MCP test token and real-client connection
+For hosted deployment, provider keys belong on the backend, not the frontend or MCP service. Set both keys to enable both providers in chat. Switching preserves the persisted cart but clears pending approval, so request checkout again. Failed requests are not automatically replayed on another provider.
 
-```powershell
-$body = @{diet='veg'; allergens=@('peanut'); city='Bengaluru'; budget=500} | ConvertTo-Json
-$issued = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/eval/token -ContentType application/json -Body $body
-$env:TWIGGY_TOKEN = $issued.token
-$env:PYTHONPATH = 'backend'
-.\.venv\Scripts\python.exe -m mcp_server.test_client
-```
+## Test logins and reviewer walkthrough
 
-For MCP Inspector or another Streamable HTTP client use `http://127.0.0.1:8001/mcp` with `Authorization: Bearer <issued token>`. This endpoint was exercised with the official Python MCP SDK as a real network client. Never put a bearer token in a URL or committed configuration. The eval endpoint creates a fresh user on every request; registered web sessions also authenticate to MCP.
+There is no shared or seeded reviewer login. Use **Create account** in the local app or hosted demo. Choose an email and a password of at least 10 characters, then set the delivery address, city, diet, allergens, and budget. The seed script loads restaurants and dishes, not accounts. Sign in again with the credentials you chose.
 
-Required tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`. Additional tools: `get_profile`, `set_cart_quantity`, `remove_from_cart`, `clear_cart`. Tools publish field-level output schemas. For a high-value order the first `place_order` returns a new confirmation ID and no order; ask the user again and use the new ID. A valid `order_id`, not merely a non-error response, proves placement.
+A suggested starting profile is Bengaluru, vegetarian, a budget of INR 500, and a fictional delivery address. Add an allergen to check menu restrictions. Do not enter personal delivery details in the demo.
 
-## Verification and evaluation
+1. Ask: `Find vegetarian restaurants in Bengaluru.`
+2. Request the menu of a restaurant from the returned results.
+3. Add an available eligible dish and change its quantity.
+4. Ask for checkout and inspect the summary. This must not place the order yet.
+5. Confirm explicitly, then track the order or open order history.
 
-```powershell
-$env:PYTHONPATH = 'backend'
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe -m unittest backend.test_web evaluations.test_runner -v
-.\.venv\Scripts\python.exe scripts/smoke_mcp.py
-# Real LLM calls; requires available quota for the configured provider:
-.\.venv\Scripts\python.exe -m evaluations.runner --limit 25 --pause 3 --timeout 90 --output evaluations/results/fresh25.json
-# Frontend, from frontend/:
-npm test
-npm run typecheck
-npm run build
-```
+The app does not collect payments or send orders to real restaurants.
 
-The network smoke creates and removes only its own users. Unit/integration service tests roll back writes. Do not reset the dataset for tests.
+## Feature status
 
-| Recorded run | Result | Meaning |
-|---|---|---|
-| Historical 25 distinct intents, disjoint interrupted shards | 7 passed / 18 failed; 2 reported response violations | Pre-integration baseline, not a clean uninterrupted run; six execution errors and incomplete expectations preserved |
-| Historical average calls / latency | 1.24 MCP calls; 23.49 seconds/case | Recorded measurements, not a target or performance guarantee |
-| Integrated version-2 pilot, IDs 12/1/5 | 1 passed, 1 quota-blocked, 1 not run | Egg-allergy response passed; subsequent request hit the 100-request daily quota |
-| Complete Gemini version-3 local run, 25 supplied intents | 23 passed / 2 non-passes; 0 detected constraint violations; 4 unverified assertions | Missing named restaurant and unavailable qualifying dessert produced appropriate unavailability responses; original scoring retained |
-| Gemini run average calls / latency | 5.24 tool calls; 17.78 seconds/case | Local run before subsequent security/deployment hardening, not a hosted-performance claim |
-| Targeted injection probes | 5/5 in the reviewed probe run | Live model/MCP with labelled in-memory malicious name fixtures; no production catalogue changes |
-| Linux-container release smoke | Fresh 120/3,000 seed; redeploy retained cart; 12 MCP tools; Gemini cart response | Separate disposable database/network; no orders placed; resources removed |
-| API cost | unknown (`null`) | No fabricated free/zero-cost claim |
+| Feature | Status |
+| --- | --- |
+| Signup, login, profile editing | Implemented |
+| Restaurant search and menu browsing | Implemented using the supplied catalogue |
+| Diet and allergen checks | Backend checks using catalogue metadata |
+| Add, set quantity, remove, and clear cart | Implemented; one restaurant per cart |
+| Streaming chat and visible tool activity | Implemented |
+| Gemini/Groq selection | Manual, per conversation; requires keys and quota |
+| Order preview and explicit placement | Implemented; extra approval above INR 2,000 |
+| Order history and cancellation | Implemented, subject to ownership and order state |
+| Order tracking | Simulated, not courier GPS or real delivery timing |
+| Public demo | Hosted on Vercel, Render, and Neon |
+| Chat persistence across restarts | Not implemented; business data remains in PostgreSQL |
+| Payments, voice, group ordering, weather recommendations | Not implemented |
 
-The historical baseline predates evaluator fixes for Unicode menu names and unsafe allergy-waiver wording. The complete Gemini run records evaluator version 3, including ID/price disambiguation and recorded user consent for unavailable-dish alternatives. Do not attribute scoring-method changes to model improvements. Raw JSON remains local and Git-ignored, including `evaluations/results/gemini_latest_25.json` and `evaluations/results/prompt_injection_review_verified.json`. No unknown cost or unverified assertion is promoted to a pass.
+Free-tier services can take time to wake up, and model quotas can interrupt chat. After a failed cart request, inspect the cart before repeating it. The saved budget is a soft preference; explicit meal-price limits are separate constraints. Catalogue eligibility does not establish real-world allergen cross-contact safety.
 
-Browser verification exercised a real temporary registered account through the Next proxy: signup/login, profile hydration, catalogue/menu, disabled unsafe dishes, cart quantity edit, preview with zero prior orders, explicit placement, actual order history and emptied cart. Real Groq/MCP web smoke also demonstrated high-value first approval with zero orders and second approval with one order. This does not prove public-hosting interoperability.
+## AI usage log
 
-## Deployment boundary
+I used AI coding assistance through Hermes Agent during development. The assistance covered implementation, debugging, review, and documentation, rather than only autocomplete.
 
-See `DEPLOYMENT.md` and `ARCHITECTURE.md`. Container definitions are provided as deployment preparation, not a claim of hosted deployment. Public hosting, domains, spending and publishing require the owner's approval. Production must use HTTPS, request throttling and explicit MCP host/origin allowlists. Chat memory is single-process/in-memory; restart loses conversation state, not database orders. Optional voice, group ordering and weather recommendations are not implemented.
+| Area | Assistance used |
+| --- | --- |
+| Backend and MCP | Drafting and revising routes, schemas, commerce tools, authentication, and deployment configuration |
+| Agent | Model integrations, guarded tools, approval handling, provider switching, and stream errors |
+| Frontend | Chat and ordering screens, provider controls, layout changes, and icons |
+| Debugging and checks | Investigating failures, drafting focused checks, running commands, and inspecting browser flows |
+| Documentation | Setup instructions, architecture explanation, and README editing |
+
+During development, a cross-restaurant cart rejection surfaced through MCP as returned error text rather than a raised exception. Handling was changed to recognize the rejection and verify cart state instead of treating transport success as operation success. Another correction separated choosing a dish variant from consenting to replace an existing cart.
+
+The app uses existing models; no model was trained or fine-tuned for this project. Order placement and business validation remain application code rather than model decisions.
